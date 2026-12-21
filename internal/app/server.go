@@ -61,6 +61,8 @@ type App struct {
 func (a *App) logf(f string, args ...any) { a.logger.Print(logSafe(fmt.Sprintf(f, args...))) }
 
 func logSafe(s string) string {
+	// explicit newline replacement first (the form static analysers recognise), then every other control char
+	s = strings.NewReplacer("\n", "_", "\r", "_").Replace(s)
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 {
 			return '_'
