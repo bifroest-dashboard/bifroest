@@ -468,9 +468,11 @@ jobs:
             fi
           }
 
-          # re-read the release tags from the remote right now: a newer release pushed meanwhile wins
+          # re-read the release tags from the remote right now: a newer release pushed meanwhile wins. Same
+          # validation as "Resolve tag" (at most 9 digits per number, no leading zeros), so sort -V compares
+          # only well-formed release tags
           releases="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | awk '{ sub("refs/tags/", "", $2); print $2 }' |
-            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)"
+            { grep -E '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$' || true; } | sort -V)"
           highest="$(printf '%s\n' "$releases" | tail -n1)"
           highest_minor="$(printf '%s\n' "$releases" | { grep -E "^v${MINOR%%.*}\.${MINOR#*.}\." || true; } | tail -n1)"
           if [ "$highest_minor" = "$TAG" ]; then

@@ -360,7 +360,8 @@ func addLegacySource(d *InstanceData, src SourceConfig, yamlSources int) error {
 
 // foldBeforeMigrate folds a 0.1.0 instance-secrets.json into instance.json (foldLegacySecrets with the
 // instance's session key) before migrate-v1 changes the source list. Nothing to do if there is no such file
-// or it was folded already.
+// or it was folded already. It never creates a session key (a new key could not open the stored secrets) and
+// refuses unless the fold completes, so migrate-v1 never runs next to a pending fold.
 func foldBeforeMigrate(dir string, inst *Instance, logf func(string, ...any)) error {
 	if inst.Get().SecretsFolded {
 		return nil
@@ -370,7 +371,10 @@ func foldBeforeMigrate(dir string, inst *Instance, logf func(string, ...any)) er
 	} else if err != nil {
 		return fmt.Errorf("%s: %w", legacySecretsFile, err)
 	}
-	key, err := LoadOrCreateKey(filepath.Join(dir, "secrets", "session_key"))
+	key, err := loadKey(filepath.Join(dir, "secrets", "session_key"))
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("%s (from release 0.1.0) holds status source secrets, but secrets/session_key, the key that opens them, is missing; nothing was migrated. Restore secrets/session_key from your backup and run migrate-v1 again (if the key is lost: start Bifröst, set those secrets again in the admin panel, move %s out of the data dir, then run migrate-v1 again)", legacySecretsFile, legacySecretsFile)
+	}
 	if err != nil {
 		return fmt.Errorf("session key: %w", err)
 	}
@@ -378,5 +382,12 @@ func foldBeforeMigrate(dir string, inst *Instance, logf func(string, ...any)) er
 	if err != nil {
 		return err
 	}
-	return foldLegacySecrets(inst, secS, logf)
+	done, err := foldLegacySecrets(inst, secS, logf)
+	if err != nil {
+		return err
+	}
+	if !done {
+		return fmt.Errorf("%s (from release 0.1.0) could not be folded into instance.json (see the error above); nothing was migrated. Fix that first, then run migrate-v1 again", legacySecretsFile)
+	}
+	return nil
 }

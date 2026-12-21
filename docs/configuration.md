@@ -227,7 +227,7 @@ mkdir -p data && sudo chown 10001:10001 data && chmod 700 data
 - `secrets/session_key` encrypts the session cookies and the status source secrets in `instance.json`. If
   you lose or replace it,
   everyone is logged out and the UI-entered source secrets must be entered again. Back up the whole
-  directory.
+  directory. Upgrading from 0.1.0 needs the same key: see [Upgrading between releases](upgrading.md).
 - Manual edits of a loaded user's `links.json` are picked up within about 5 seconds. Invalid edits are
   rejected, and the previous version stays active.
 - If the directory contains a v1 `owner.json`, Bifröst logs a warning pointing to `migrate-v1`.

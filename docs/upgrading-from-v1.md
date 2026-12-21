@@ -132,7 +132,9 @@ carries no admin flag. Admin status is evaluated from the groups at each login.
 
 `migrate-v1` first moves the secrets of a 0.1.0 `instance-secrets.json` into `instance.json` (as every start
 of 0.1.1 does), so the status source `legacy` it creates never inherits a stored secret. The old file is
-removed by a later start of Bifröst.
+removed by a later start of Bifröst. If `secrets/session_key` is missing, `migrate-v1` does not create one:
+it stops and asks you to restore the key first. It also stops if the secrets cannot be moved (see
+[Upgrading between releases](upgrading.md#010-to-011)).
 
 If `instance.json` was written but syncing the data directory fails, `migrate-v1` stops before moving the user
 into place, removes the status source again (best effort) and asks you to run it again.

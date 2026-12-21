@@ -301,8 +301,11 @@ Icon uploads (multipart or fetched) and icons in imports go through the same val
     was synced;
   - `migrate-v1`: `instance.json` (status source `legacy`), then the user directory, which is only moved into
     place once that `instance.json` is durable. It never replaces an existing user;
-  - the 0.1.0 `instance-secrets.json`: its secrets move into `instance.json` in one write; the old file is
-    removed only by a later start, after a successful `fsync` of the data directory (best effort, logged).
+  - the 0.1.0 `instance-secrets.json`: its secrets move into `instance.json` in one write, only if every
+    stored secret of an existing source can be decrypted (otherwise nothing changes, the file is kept and the
+    sources present then are recorded so a later move never reaches a new or redirected source); the old
+    file is removed only by a later start, after a successful `fsync` of the data directory (best effort,
+    logged).
 - New user directories are built under a temporary name and renamed into place, so a half-provisioned user
   is never visible.
 - Source secrets are write-only through the API: responses only report `secret_set`, and neither secrets

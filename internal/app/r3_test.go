@@ -106,7 +106,16 @@ func TestLegacySecretsFolded(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// a secret sealed for another source cannot be opened: nothing is folded, the file stays, the start goes on
 	writeLegacy(map[string]string{"s1": seal("s1", "s1-secret"), "s2": seal("s1", "bound-to-s1"), "ghost": seal("ghost", "x")})
+	a, lb := restartAt(t, e, e.dir)
+	if c, _ := sourceByID(a, "s1"); c.SecretSealed != "" || a.inst.Get().SecretsFolded || a.inst.Get().LegacySecretsDeferred == nil {
+		t.Fatal("a partly unreadable legacy file was folded")
+	}
+	if !strings.Contains(lb.String(), "of source(s) s2, cannot be opened") {
+		t.Fatalf("not logged:\n%s", lb.String())
+	}
+	writeLegacy(map[string]string{"s1": seal("s1", "s1-secret"), "ghost": seal("ghost", "x")})
 	// a failing fold leaves everything as it was and refuses to start; the next start folds
 	failPath(t, &testHookPreRename, "instance.json", 0)
 	set := testSettings(e.iss.srv.URL)
@@ -118,7 +127,7 @@ func TestLegacySecretsFolded(t *testing.T) {
 	if _, err := os.Stat(legacy); err != nil {
 		t.Fatal("legacy secrets removed although the fold failed")
 	}
-	a, lb := restartAt(t, e, e.dir)
+	a, lb = restartAt(t, e, e.dir)
 	if c, _ := sourceByID(a, "s1"); a.sourceSecret(c) != "s1-secret" {
 		t.Fatal("secret not folded into instance.json")
 	}
@@ -131,7 +140,7 @@ func TestLegacySecretsFolded(t *testing.T) {
 	if _, err := os.Stat(legacy); err != nil {
 		t.Fatal("legacy secrets file removed in the run that folded it")
 	}
-	if l := lb.String(); !strings.Contains(l, `unknown source "ghost"`) || !strings.Contains(l, "moved 1 source secret") {
+	if l := lb.String(); !strings.Contains(l, `unknown source "ghost"`) || !strings.Contains(l, "1 secret(s) moved, 0 kept in the old file, 1 skipped") {
 		t.Fatalf("fold not logged:\n%s", l)
 	}
 	a, _ = restartAt(t, e, e.dir) // a later start removes it

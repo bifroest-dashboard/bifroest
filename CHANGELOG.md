@@ -33,14 +33,28 @@ All notable changes to this project are documented here. The format is based on
   appears in API responses, exports or logs; the API still reports only `secret_set`. The size limit of the
   sealed form allows for JSON escaping, so every valid secret (up to 4096 bytes, even one made only of `&`)
   can be stored.
-- **Upgrading from 0.1.0: secrets move into `instance.json`.** The first start moves the secrets of
-  `instance-secrets.json` into `instance.json` (marked `secrets_folded`) and never reads that file again. The
+- **Upgrading from 0.1.0: secrets move into `instance.json`.** Back up `instance-secrets.json` and
+  `secrets/session_key` together before upgrading, see [Upgrading between releases](docs/upgrading.md). The
+  first start moves the secrets of `instance-secrets.json` into `instance.json` (marked `secrets_folded`) and
+  never reads that file again; the log states how many secrets were moved, kept and skipped. The
   old file is removed at a **later** start, after the data directory was synced, never in the start that
-  moved the secrets; a failing removal is only logged. A secret that can still be decrypted but cannot be
+  moved the secrets; a failing removal is only logged. The file is read up to 8 MiB, several times the
+  largest file 0.1.0 could write (50 sources with maximal secrets, about 1.6 MiB).
+- **The move is all or nothing and never loses a secret.** It only happens if every stored secret of an
+  existing source can be decrypted. If `secrets/session_key` is missing (a new one is created, as on a first
+  start) or was replaced, or the file is not what 0.1.0 wrote, Bifröst still starts but moves nothing: the
+  old file stays unchanged, `secrets_folded` is not set, those sources have no secret, and every start logs an
+  `error:` line. Restore the original key and restart to recover the secrets. The sources present at that
+  point are recorded (`legacy_secrets_deferred`); a later move gives an old secret only to one of them whose
+  address and authentication are unchanged, never to a source created later with the same id.
+  `migrate-v1` never creates a session key next to an unmoved `instance-secrets.json`, and stops if the
+  secrets cannot be moved. A secret that can still be decrypted but cannot be
   moved (its source is larger than 128 KiB and disabled) is never discarded: the old file is kept, the
   source is listed in `legacy_secrets_kept`, and every start logs an `error:` line until you enter the secret
   again and delete the file. `migrate-v1` performs the same move first, so the status source `legacy` it
   creates never inherits a stored secret.
+- The release workflow reads the remote release tags with the same strict pattern as the tag check (at most
+  9 digits per number, no leading zeros) before deciding whether `X.Y` and `latest` move.
 - `migrate-v1` no longer has `-force`. It refuses whenever the target user exists (replacing it in place needed
   two moves, and a crash between them could leave no active user); delete the user first, see
   [Upgrading from v1](docs/upgrading-from-v1.md).

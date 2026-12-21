@@ -58,6 +58,31 @@ type InstanceData struct {
 	// LegacySecretsKept lists sources whose readable 0.1.0 secret could not be moved; the old file is then
 	// kept (never read again) so the admin can recover them, instead of being removed at a later start.
 	LegacySecretsKept []string `json:"legacy_secrets_kept,omitempty"`
+	// LegacySecretsDeferred is set while the fold of the 0.1.0 file could not complete (a stored secret could
+	// not be opened, e.g. the session key is missing or was replaced, or the file is unusable). It records the
+	// sources as they were then; a later fold only gives a stored secret to one of these sources that still
+	// sends it to the same place, so a source created or redirected since can never receive an old secret.
+	LegacySecretsDeferred *LegacyDeferral `json:"legacy_secrets_deferred,omitempty"`
+	// LegacySecretsResult: the counts of the completed fold (logged again when the old file is removed).
+	LegacySecretsResult *LegacyFoldCounts `json:"legacy_secrets_result,omitempty"`
+}
+
+// LegacyDeferral lists the sources (id + secretTarget) present when the fold was first deferred.
+type LegacyDeferral struct {
+	Sources []LegacySourceRef `json:"sources"`
+}
+
+type LegacySourceRef struct {
+	ID     string `json:"id"`
+	Target string `json:"target"`
+}
+
+// LegacyFoldCounts: secrets moved into instance.json, kept in the old file, and skipped (stored for a source
+// that no longer exists, or replaced by a secret set since).
+type LegacyFoldCounts struct {
+	Moved   int `json:"moved"`
+	Kept    int `json:"kept"`
+	Skipped int `json:"skipped"`
 }
 
 type Instance struct {
@@ -141,6 +166,23 @@ func validateInstance(d *InstanceData, oversized map[string]bool) error {
 	for _, id := range d.LegacySecretsKept {
 		if !idRe.MatchString(id) {
 			return errors.New("invalid legacy_secrets_kept")
+		}
+	}
+	if def := d.LegacySecretsDeferred; def != nil {
+		if len(def.Sources) > maxSources {
+			return errors.New("too many legacy_secrets_deferred sources")
+		}
+		for _, s := range def.Sources {
+			if !idRe.MatchString(s.ID) || !targetRe.MatchString(s.Target) {
+				return errors.New("invalid legacy_secrets_deferred")
+			}
+		}
+	}
+	if r := d.LegacySecretsResult; r != nil {
+		for _, n := range []int{r.Moved, r.Kept, r.Skipped} {
+			if n < 0 || n > maxLegacyEntries {
+				return errors.New("invalid legacy_secrets_result")
+			}
 		}
 	}
 	return validInstanceThemes(d.Themes, d.DefaultTheme)

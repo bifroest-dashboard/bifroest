@@ -448,7 +448,7 @@ func TestDashboardCSRF(t *testing.T) {
 		"X-CSRF-Token": tok, "If-Match": cfg.Etag}
 	variants := map[string]func(h map[string]string){
 		"no token":       func(h map[string]string) { delete(h, "X-CSRF-Token") },
-		"wrong token":    func(h map[string]string) { h["X-CSRF-Token"] = "x" + tok[1:] },
+		"wrong token":    func(h map[string]string) { h["X-CSRF-Token"] = flipFirst(tok) },
 		"no origin":      func(h map[string]string) { delete(h, "Origin") },
 		"foreign origin": func(h map[string]string) { h["Origin"] = "https://evil.example" },
 		"http origin":    func(h map[string]string) { h["Origin"] = "http://" + testHost },
@@ -692,4 +692,13 @@ func TestSessionMaxAge(t *testing.T) {
 	if r := e.do("GET", "/api/links", nil, nil, sc); r.Code != 401 {
 		t.Fatalf("after max age -> %d", r.Code)
 	}
+}
+
+// flipFirst returns tok with its first character replaced by a different one (always a changed token).
+func flipFirst(tok string) string {
+	c := byte('x')
+	if tok[0] == c {
+		c = 'y'
+	}
+	return string(c) + tok[1:]
 }

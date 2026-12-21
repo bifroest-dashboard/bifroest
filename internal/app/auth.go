@@ -102,23 +102,29 @@ func randToken(n int) string {
 	return b64.EncodeToString(b)
 }
 
+// loadKey reads an existing secrets/session_key (os.ErrNotExist if there is none).
+func loadKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	k := []byte(strings.TrimSpace(string(b)))
+	if len(k) < 32 {
+		return nil, errors.New("session key too short")
+	}
+	return k, nil
+}
+
 // LoadOrCreateKey reads secrets/session_key (creates 64 random bytes, 0600, on first start).
 func LoadOrCreateKey(path string) ([]byte, error) {
-	b, err := os.ReadFile(path)
-	if err == nil {
-		k := []byte(strings.TrimSpace(string(b)))
-		if len(k) < 32 {
-			return nil, errors.New("session key too short")
-		}
-		return k, nil
-	}
+	k, err := loadKey(path)
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return k, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	k := []byte(randToken(48))
+	k = []byte(randToken(48))
 	if err := acceptCommitted(atomicWrite(path, k, 0o600), nil); err != nil {
 		return nil, err
 	}

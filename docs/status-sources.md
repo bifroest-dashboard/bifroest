@@ -236,8 +236,12 @@ file is never read again. It is removed at a **later** start (the next restart),
 synced, so a crash right after the move can never lose a secret. If a secret that can still be decrypted
 cannot be moved (for example because its source is larger than 128 KiB and therefore disabled), the old file is
 kept, the source is listed in `legacy_secrets_kept`, and every start logs an `error:` line naming it: enter the
-secret again in the admin panel, then delete `instance-secrets.json` yourself. If the session key changes, stored secrets can no longer be decrypted. Bifröst logs this, and an admin
-must enter the secrets again.
+secret again in the admin panel, then delete `instance-secrets.json` yourself. The move only happens if every
+stored secret of an existing source can be decrypted. If `secrets/session_key` is missing or was replaced,
+nothing is moved, the old file stays unchanged and every start logs an `error:` line; restore the original
+key and restart to recover the secrets. Details: [Upgrading between releases](upgrading.md#010-to-011). If
+the session key of `instance.json` itself changes later, stored secrets can no longer be decrypted. Bifröst
+logs this, and an admin must enter the secrets again.
 
 **YAML:** a secret never goes into `bifroest.yaml` itself, and there is no `secret` key. Use one of:
 

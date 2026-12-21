@@ -125,6 +125,7 @@ visible monitor and switch the status column off. Details: [docs/status-sources.
 - [Reverse proxy](docs/reverse-proxy.md) – nginx, Caddy, Traefik, `trusted_proxies`
 - [Status sources](docs/status-sources.md) – types, upstream setup, visibility rules
 - [Themes](docs/themes.md) – built-ins, editor, import/export, publishing
+- [Upgrading between releases](docs/upgrading.md) – back up `instance-secrets.json` and `secrets/session_key` before 0.1.1
 - [Upgrading from v1](docs/upgrading-from-v1.md) – `bifroest migrate-v1`
 - [Architecture and security](docs/architecture-security.md) – threat model, CSP, cookies, CSRF, SSRF, data layout
 

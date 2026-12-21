@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -20,7 +21,10 @@ import (
 // New wires an App from validated settings (no network access, no goroutines).
 func New(set *Settings, logger *log.Logger) (*App, error) {
 	dir := set.DataDir
-	key, err := LoadOrCreateKey(filepath.Join(dir, "secrets", "session_key"))
+	keyPath := filepath.Join(dir, "secrets", "session_key")
+	_, kerr := os.Lstat(keyPath)
+	keyMissing := errors.Is(kerr, os.ErrNotExist)
+	key, err := LoadOrCreateKey(keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("session key: %w", err)
 	}
@@ -59,8 +63,15 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	a.prov = NewProvider(set.Issuer, set.ClientID, set.ClientSecret, nil)
 	a.secS = secS
 	// the 0.1.0 secrets are folded before any source is added (legacy_kuma below, migrate-v1), so a new
-	// source can never inherit a stored secret that happens to carry its id
-	if err := foldLegacySecrets(inst, secS, a.logf); err != nil {
+	// source can never inherit a stored secret that happens to carry its id. A fold that cannot complete
+	// (e.g. the session key was missing and has just been created) changes nothing and is reported; the
+	// instance starts anyway and those sources have no secret until the admin restores the key.
+	if keyMissing && !inst.Get().SecretsFolded {
+		if _, err := os.Lstat(filepath.Join(dir, legacySecretsFile)); err == nil {
+			a.logf("error: secrets/session_key was missing and a new key was created, but %s (from release 0.1.0) holds status source secrets sealed with the old key. They are kept unchanged and not used; stop Bifröst, restore the old secrets/session_key from your backup and start again", legacySecretsFile)
+		}
+	}
+	if _, err := foldLegacySecrets(inst, secS, a.logf); err != nil {
 		return nil, err
 	}
 	if moved, err := inst.MigrateLegacy(set.AdminGroup); err != nil {
