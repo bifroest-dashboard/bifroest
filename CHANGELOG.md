@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Log lines cannot be forged.** Values from users or the identity provider (user names, link titles,
+  icon hosts) are written to the log with control characters replaced, so they cannot start a fake log line
+  or send terminal escapes (CodeQL `go/log-injection`).
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed

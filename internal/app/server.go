@@ -56,7 +56,18 @@ type App struct {
 	libRL   *limiter // icon library search + previews (a search shows up to 40 previews)
 }
 
-func (a *App) logf(f string, args ...any) { a.logger.Printf(f, args...) }
+// logf writes one log line. Values in it can come from users or the identity provider (names, link titles,
+// hosts), so control characters are replaced: nobody can forge extra log lines or terminal escapes.
+func (a *App) logf(f string, args ...any) { a.logger.Print(logSafe(fmt.Sprintf(f, args...))) }
+
+func logSafe(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == 0x2028 || r == 0x2029 {
+			return '_'
+		}
+		return r
+	}, s)
+}
 
 // ---------- rate limiting (fixed window per client) ----------
 
