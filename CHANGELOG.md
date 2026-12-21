@@ -15,13 +15,30 @@ All notable changes to this project are documented here. The format is based on
   - A dashboard import no longer deletes the icons of an imported `links.json` that is already visible.
   - Setting the template no longer deletes the icon generation `instance.json` already points to. The new
     generation directory and its parent are synced before `instance.json` names it.
-  - Status source changes no longer restore the old secret next to a saved definition. If restoring a secret
-    after a failed definition write also fails, the request answers 500, the failure is logged, and the pollers
-    run what is stored. At start, stored secrets of sources that no longer exist are removed.
+  - Template icon generations that the previous `instance.json` named are removed only once the new
+    `instance.json` is known durable; otherwise at the next start, after the data directory was synced.
+  - Icons are made durable (the icon directory is synced, and must succeed) before an imported dashboard or a
+    new user's `links.json` refers to them; if that fails, nothing is published.
   - `migrate-v1` updates `instance.json` before it moves the user directory into place, and rolls back only
-    steps that are not yet visible. It can no longer end with no user but a migrated status source.
+    steps that are not yet visible. Every crash point leaves a state that loads, and a re-run completes it.
   - Deleting a user, provisioning a new user and the user list no longer report other file errors (such as
     permission errors) as "unknown user" or hide them. Icon usage and reload errors are reported or logged.
+- **Status source secrets live in `instance.json`.** Each UI-managed source keeps its secret AES-256-GCM sealed
+  (bound to the source id) in its own entry (`secret_sealed`), so definition and secret change in one atomic
+  write and can no longer come from different requests after an interrupted update. The first start moves the
+  secrets of 0.1.0's `instance-secrets.json` into `instance.json` and deletes that file. The sealed form never
+  appears in API responses, exports or logs; the API still reports only `secret_set`.
+- `migrate-v1` no longer has `-force`. It refuses whenever the target user exists (replacing it in place needed
+  two moves, and a crash between them could leave no active user); delete the user first, see
+  [Upgrading from v1](docs/upgrading-from-v1.md).
+- `migrate-v1` checks the `links.json` it produces with the same limits as every load. Converting v1 monitor
+  ids makes the file larger, so a v1 dashboard just under 1 MiB could produce a user that never loads
+  (`config too large`); such a dashboard is now refused before anything is written.
+- `migrate-v1`, icons and the user list treat only "file does not exist" as missing: other read errors (for
+  example permissions) on the target, `ui.json`, icons or backups are reported instead of skipped, and an
+  unreadable `links.json` is logged in the user list.
+- The logo (favicon) and the font are served without a session, so the public pages show the favicon instead
+  of a `401`. App scripts and styles still need a session.
 - `migrate-v1` refuses an owner `sub` that v2 does not accept at login (1-255 printable ASCII characters, no
   spaces) before writing anything, instead of creating a user who can never log in. It also refuses to run
   when `bifroest.yaml` defines a status source with the id `legacy` that would hide the migrated one.
@@ -31,8 +48,12 @@ All notable changes to this project are documented here. The format is based on
   45 with a warning. Writes stay strict.
 - Release workflow: the image is pushed by digest, then signed, attested and verified, and only then tagged
   `vX.Y.Z`. The tag check asks the registry API, so only a definite "not found" counts as absent and any other
-  error fails the run. A re-run for an existing `vX.Y.Z` resumes only if that digest verifies as signed by this
-  workflow.
+  error fails the run. A re-run for an existing image tag resumes only if that digest verifies with cosign for
+  exactly this run's signer identity (`release.yml@refs/tags/vX.Y.Z`, or `@refs/heads/main` for a rebuild) and
+  has a GitHub build attestation of this repository. The shared tags `X.Y` and `latest` only move forward
+  (builds ordered by version, then rebuild number), so re-running an original tag after a newer rebuild no
+  longer moves them back. The registry helpers are part of the workflow, so rebuilding a tag that predates
+  them works, and the attestation no longer tries to create an artifact storage record.
 
 ## [0.1.0] - 2026-12-21
 

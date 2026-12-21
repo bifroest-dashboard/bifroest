@@ -3,7 +3,10 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -76,7 +79,7 @@ func TestMigrateV1(t *testing.T) {
 	set.DataDir = data
 	logs := &syncBuilder{}
 	logf := func(f string, a ...any) { logs.Write([]byte(strings.TrimSpace(f) + "\n")) }
-	res, err := MigrateV1(&set, src, false, logf)
+	res, err := MigrateV1(&set, src, logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,22 +145,19 @@ func TestMigrateV1(t *testing.T) {
 			t.Fatalf("source file changed: %s", k)
 		}
 	}
-	// second run refuses, -force replaces (old target to trash)
-	if _, err := MigrateV1(&set, src, false, logf); err == nil || !strings.Contains(err.Error(), "exists") {
+	// a second run refuses (no in-place replace) and tells the admin what to do
+	if _, err := MigrateV1(&set, src, logf); err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), "Delete that user first") {
 		t.Fatalf("second run: %v", err)
 	}
-	if _, err := MigrateV1(&set, src, true, logf); err != nil {
-		t.Fatal(err)
-	}
-	if ents, _ := os.ReadDir(filepath.Join(data, "trash")); len(ents) != 1 {
-		t.Fatal("forced migration did not keep the old target in the trash")
+	if _, err := os.Stat(filepath.Join(data, "trash")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refused migration touched the trash")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(data, "users")); len(ents) != 1 {
 		t.Fatalf("users dir has %d entries (leftover temp dir?)", len(ents))
 	}
 	// the migrated user logs in normally and sees the dashboard, icons, backups and the legacy status link
 	e := newEnv(t)
-	if _, err := MigrateV1(&Settings{Issuer: e.iss.srv.URL, DataDir: e.dir, Limits: set.Limits, DefaultTheme: "aurora"}, src, false, logf); err != nil {
+	if _, err := MigrateV1(&Settings{Issuer: e.iss.srv.URL, DataDir: e.dir, Limits: set.Limits, DefaultTheme: "aurora"}, src, logf); err != nil {
 		t.Fatal(err)
 	}
 	inst2, _ := LoadInstance(e.dir, nil) // the server reads instance.json at start
@@ -184,12 +184,12 @@ func TestMigrateV1Rejects(t *testing.T) {
 	set := testSettings("https://idp.example.com")
 	set.DataDir = t.TempDir()
 	nop := func(string, ...any) {}
-	if _, err := MigrateV1(&set, t.TempDir(), false, nop); err == nil {
+	if _, err := MigrateV1(&set, t.TempDir(), nop); err == nil {
 		t.Fatal("dir without owner.json accepted")
 	}
 	src, _ := writeV1Dir(t)
 	os.WriteFile(filepath.Join(src, "links.json"), []byte("{broken"), 0o600)
-	if _, err := MigrateV1(&set, src, false, nop); err == nil {
+	if _, err := MigrateV1(&set, src, nop); err == nil {
 		t.Fatal("broken links.json accepted")
 	}
 	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
@@ -197,67 +197,98 @@ func TestMigrateV1Rejects(t *testing.T) {
 	}
 }
 
-// -force is atomic: a failed run (bad source, or a failure right before the swap) leaves the existing user in
-// place and nothing in the trash; only a complete new user replaces it.
-func TestMigrateV1ForceFailureKeepsExistingUser(t *testing.T) {
+// R3-05: there is no in-place replace. An existing target is refused before anything is written; after the
+// admin deleted it (it moves to the trash) the migration runs, and the deleted user stays in the trash.
+func TestMigrateV1RefusesExistingUser(t *testing.T) {
 	set := testSettings("https://idp.example.com")
 	set.DataDir = t.TempDir()
 	nop := func(string, ...any) {}
 	src, _ := writeV1Dir(t)
-	res, err := MigrateV1(&set, src, false, nop)
+	res, err := MigrateV1(&set, src, nop)
 	if err != nil {
 		t.Fatal(err)
 	}
-	udir := filepath.Join(set.DataDir, "users", res.UID)
-	marker := filepath.Join(udir, "links.json")
+	marker := filepath.Join(set.DataDir, "users", res.UID, "links.json")
 	if err := os.WriteFile(marker, []byte(`{"version":99,"categories":[{"id":"keep","name":"Keep"}],"links":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want := string(mustRead(t, marker))
-	check := func(stage string) {
-		t.Helper()
-		if got := string(mustRead(t, marker)); got != want {
-			t.Fatalf("%s: existing user changed: %s", stage, got)
-		}
-		if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "trash")); len(ents) != 0 {
-			t.Fatalf("%s: old user moved to trash although the migration failed", stage)
-		}
-		if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 1 {
-			t.Fatalf("%s: users dir has %d entries (leftover temp dir?)", stage, len(ents))
-		}
+	instBefore := mustRead(t, filepath.Join(set.DataDir, "instance.json"))
+	if _, err := MigrateV1(&set, src, nop); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("existing target: %v", err)
 	}
-	// 1) failure halfway through the build: links.json is already in the temp dir when an oversized backup
-	//    aborts the run
-	bad := t.TempDir()
-	if err := os.CopyFS(bad, os.DirFS(src)); err != nil {
+	if string(mustRead(t, marker)) != want || !bytes.Equal(instBefore, mustRead(t, filepath.Join(set.DataDir, "instance.json"))) {
+		t.Fatal("refused migration changed the existing user or instance.json")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 1 {
+		t.Fatalf("users dir has %d entries (leftover temp dir?)", len(ents))
+	}
+	// the documented way: delete the user (admin panel = Users.Delete), then migrate again
+	if _, err := NewUsers(set.DataDir, set.Limits, nop).Delete(res.UID); err != nil {
 		t.Fatal(err)
 	}
-	huge := filepath.Join(bad, "backups", "links-20261202-120000-v5.json")
-	if err := os.WriteFile(huge, make([]byte, maxConfigSize+1), 0o600); err != nil {
+	if _, err := MigrateV1(&set, src, nop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MigrateV1(&set, bad, true, nop); err == nil || !strings.Contains(err.Error(), "too large") {
-		t.Fatalf("oversized backup: %v", err)
-	}
-	check("build failure")
-	// 2) failure after the new user is complete, right before the swap
-	testHookMigrateSwap = func() error { return os.ErrPermission }
-	t.Cleanup(func() { testHookMigrateSwap = nil })
-	if _, err := MigrateV1(&set, src, true, nop); err == nil {
-		t.Fatal("hook failure not reported")
-	}
-	check("swap failure")
-	// 3) success replaces the user and keeps the old one in the trash
-	testHookMigrateSwap = nil
-	if _, err := MigrateV1(&set, src, true, nop); err != nil {
-		t.Fatal(err)
-	}
-	if got := string(mustRead(t, marker)); got == want {
-		t.Fatal("forced migration did not replace the user")
+	if string(mustRead(t, marker)) == want {
+		t.Fatal("migration after the delete did not create the user")
 	}
 	ents, _ := os.ReadDir(filepath.Join(set.DataDir, "trash"))
 	if len(ents) != 1 || string(mustRead(t, filepath.Join(set.DataDir, "trash", ents[0].Name(), "links.json"))) != want {
-		t.Fatal("old user not in the trash after a successful forced migration")
+		t.Fatal("deleted user not kept in the trash")
+	}
+}
+
+// R3-01: the produced links.json is checked with the reader's limits. The conversion of "monitor": <id> into
+// {"source":"legacy","monitor":"<id>"} grows the file; a valid input just under maxConfigSize must not
+// produce a user that can never be loaded.
+func TestMigrateV1ChecksProducedSize(t *testing.T) {
+	set := testSettings("https://idp.example.com")
+	set.DataDir = t.TempDir()
+	nop := func(string, ...any) {}
+	src, _ := writeV1Dir(t)
+	const n = maxLinks
+	build := func(pad, last int) []byte {
+		var sb strings.Builder
+		sb.WriteString(`{"version": 3, "kuma": {"base": "https://status.example.com", "status_page": "main"}, "categories": [{"id": "c", "name": "C"}], "links": [`)
+		for i := 0; i < n; i++ {
+			p := pad
+			if i == n-1 {
+				p += last
+			}
+			if i > 0 {
+				sb.WriteString(",")
+			}
+			fmt.Fprintf(&sb, `{"id": "l%d", "title": "T", "url": "https://example.com/%s", "category": "c", "icon": null, "monitor": 7}`, i, strings.Repeat("a", p))
+		}
+		sb.WriteString("]}\n")
+		return []byte(sb.String())
+	}
+	limit := maxConfigSize - 16
+	pad := (limit - len(build(0, 0))) / n
+	in := build(pad, 0)
+	in = build(pad, limit-len(in))
+	if len(in) != limit {
+		t.Fatalf("fixture size %d, want %d", len(in), limit)
+	}
+	cfg, err := ParseConfig(in)
+	if err != nil {
+		t.Fatalf("fixture must be a valid v1 file: %v", err)
+	}
+	if out, _ := encodeConfig(cfg); len(out) <= maxConfigSize {
+		t.Fatalf("fixture does not grow past the limit (%d bytes)", len(out))
+	}
+	if err := os.WriteFile(filepath.Join(src, "links.json"), in, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MigrateV1(&set, src, nop); err == nil || !strings.Contains(err.Error(), "would not load") {
+		t.Fatalf("oversized result: %v", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
+		t.Fatal("refused migration created a user")
+	}
+	if _, err := os.Stat(filepath.Join(set.DataDir, "instance.json")); err == nil {
+		t.Fatal("refused migration wrote instance.json")
 	}
 }
 

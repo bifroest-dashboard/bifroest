@@ -26,7 +26,7 @@ Stop the v2 instance while migrating, or start it only after the migration. The 
 ## Running it
 
 ```sh
-bifroest migrate-v1 -from <v1 data dir> [-force]
+bifroest migrate-v1 -from <v1 data dir>
 ```
 
 With the container image, whose entrypoint is `/bifroest`:
@@ -51,17 +51,36 @@ migrated "alice" as user 3f0c…: 42 links, 20 backups, 37 icons, legacy status 
 | Exit code | Meaning |
 |---|---|
 | `0` | Migrated |
-| `1` | The migration failed (the reason is on stderr). No half-migrated user is left in `users/`. With `-force`, the existing user stays untouched in `users/`. |
+| `1` | The migration failed (the reason is on stderr). No half-migrated user is left in `users/`, and an existing user is never touched. |
 | `2` | Usage error (missing `-from`, extra arguments) or invalid configuration |
 
-### `-force`
+### The target user already exists
 
-By default the command refuses if `users/<uid>/` already exists. This happens, for example, if the owner
-already logged in to v2 or you run the command twice. `-force` builds the new user completely in a temporary
-directory inside `users/` first; only when that succeeded is the existing user directory moved to
-`trash/<uid>-<unix time>/` and the new one renamed into place. A failed run leaves the existing user as it
-was. The trash is purged after 30 days, so you can restore it by
-moving the directory back until then.
+The command never replaces a user. It refuses, before writing anything, if `users/<uid>/` already exists.
+This happens, for example, if the owner already logged in to v2 or you run the command twice. To migrate
+again:
+
+1. Delete that user: as an admin in **Administration → Users → Delete** (the user directory moves to
+   `trash/<uid>-<unix time>/` and is purged after 30 days), or, with Bifröst stopped, move
+   `users/<uid>/` out of the data directory yourself.
+2. Stop Bifröst and run `migrate-v1` again.
+
+Releases up to 0.1.0 had a `-force` flag that replaced the user in place. It was removed in 0.1.1: replacing
+needed two directory moves, and a crash between them could leave no active user.
+
+### If it is interrupted
+
+The command makes two changes, each one atomic rename: first `instance.json` gains the status source
+`legacy` (only if the v1 dashboard used a status page), then the new user directory is renamed into place.
+After a crash or a failed run:
+
+| Stopped | State on disk | What to do |
+|---|---|---|
+| before `instance.json` was replaced | unchanged | run it again |
+| after `instance.json`, before the user rename | an extra status source `legacy` (admins only), no user | run it again (it reuses the source); a failed run removes the source again itself |
+| after the user rename | migration complete | nothing |
+
+A leftover temporary directory `users/.migrate-<uid>-*` from a crash is ignored by Bifröst and can be deleted.
 
 ## What is migrated
 

@@ -147,6 +147,21 @@ func parseImport(body []byte, version int) (*Config, map[string][]byte, error) {
 	return c, icons, nil
 }
 
+// testHookIconDirSync: tests simulate a failing sync of an icon directory before a reference is published.
+var testHookIconDirSync func(path string) error
+
+func syncIconDir(d *IconDir) error {
+	if testHookIconDirSync != nil {
+		if err := testHookIconDirSync(d.path); err != nil {
+			return err
+		}
+	}
+	if err := syncDir(d.path); err != nil {
+		return fmt.Errorf("icons: %w", err)
+	}
+	return nil
+}
+
 // importDashboard stores the imported dashboard and the icons it references as one step under the user's meta
 // lock (the store lock is only taken inside, so the lock order meta -> store holds). The version is checked
 // before any icon is written. Store.Save fails only if links.json was not replaced (commit model, commit.go;
@@ -159,6 +174,11 @@ func importDashboard(u *User, c *Config, icons map[string][]byte, quota int64, i
 		return "", ErrConflict
 	}
 	created, err := importIconsLocked(u, c, icons, quota)
+	if err == nil && len(referencedIcons(c)) > 0 {
+		// every icon the new links.json references (created now or kept from earlier writes) is durable
+		// before it is published; if the directory cannot be synced, nothing is published
+		err = syncIconDir(u.Icons)
+	}
 	if err == nil {
 		var etag string
 		if etag, err = u.Store.Save(c, ifMatch); err == nil {
@@ -188,13 +208,17 @@ func importIconsLocked(u *User, c *Config, icons map[string][]byte, quota int64)
 		if ic == nil {
 			continue
 		}
+		have, err := u.Icons.Has(*ic)
+		if err != nil {
+			return nil, err
+		}
 		if data, ok := icons[*ic]; ok {
-			if !u.Icons.Has(*ic) {
+			if !have {
 				need[*ic] = data
 			}
 			continue
 		}
-		if !u.Icons.Has(*ic) {
+		if !have {
 			c.Links[k].Icon = nil
 		}
 	}

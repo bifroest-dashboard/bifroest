@@ -176,7 +176,8 @@ Cache-Control: no-store
   `/theme.css` renders them as one `:root{}` block of CSS variables. As a second check it allows only
   `[a-z0-9#%(),. -]` and no `url`, falling back to the default theme otherwise.
 - Dashboard links must be absolute `http`/`https` URLs without credentials (no `javascript:` or `data:`).
-- Static assets come from a fixed allowlist (`/assets/{name}`) and need a session. They are served
+- Static assets come from a fixed allowlist (`/assets/{name}`) and need a session, except the logo (also the
+  favicon) and the font, which the public pages use and which carry no data. They are served
   `private, no-cache` with an ETag, so a new image never mixes old and new files.
 - SVG icons are served with their own CSP `default-src 'none'; style-src 'unsafe-inline'; sandbox` in case
   one is opened directly.
@@ -273,8 +274,8 @@ Icon uploads (multipart or fetched) and icons in imports go through the same val
 /config/                      0700, owned by UID 10001 in the image
 ├── bifroest.yaml             operator-provided config (read only)
 ├── secrets/session_key       0600, created on first start (48 random bytes, base64)
-├── instance.json             0600  template, published themes, default theme, status sources
-├── instance-secrets.json     0600  source secrets, each AES-256-GCM sealed
+├── instance.json             0600  template, published themes, default theme, status sources (each with
+│                                   its secret AES-256-GCM sealed in secret_sealed)
 ├── template/icons-<gen>/     icons of the new-user template (generation named in instance.json)
 ├── users/<uid>/              0700
 │   ├── profile.json          0600  username, name, created, last login, last admin flag, session generation
@@ -287,20 +288,29 @@ Icon uploads (multipart or fetched) and icons in imports go through the same val
 
 - All writes are atomic: temporary file in the same directory, `fsync`, `rename`, then `fsync` of the
   directory. A crash leaves either the old or the new file.
-- The `rename` is the commit point. A failure before it changes nothing, and multi-file changes roll back the
-  steps already done. A failure after it (directory `fsync`) leaves the new state visible: it is kept and
-  logged as not confirmed durable, and nothing it references is rolled back. Memory always follows what is on
-  disk. Multi-file changes are ordered so that a crash between two writes leaves a usable state: an orphan
-  source secret is removed at the next start, and a source whose secret is missing shows `secret_set: false`.
+- The `rename` is the commit point. A failure before it changes nothing. A failure after it (directory
+  `fsync`) leaves the new state visible: it is kept and logged as not confirmed durable, and nothing it
+  references is rolled back. Memory always follows what is on disk.
+- State that must change together lives in one file, so one rename commits it: a status source and its
+  sealed secret are one entry in `instance.json`. Where files depend on each other, the referenced files
+  are written and made durable first, and the referencing file is the single commit point:
+  - icons (the icon directory is `fsync`ed, and must succeed) before the `links.json` of an import or a new
+    user names them;
+  - a new template icon generation before the `instance.json` that names it. Old generations are removed
+    only after that `instance.json` is known durable; otherwise at the next start, after the data directory
+    was synced;
+  - `migrate-v1`: `instance.json` (status source `legacy`), then the user directory. It never replaces an
+    existing user.
 - New user directories are built under a temporary name and renamed into place, so a half-provisioned user
   is never visible.
-- Source secrets are write-only through the API: responses only report `secret_set`, and secrets are never
-  logged. They are sealed with a key derived for the purpose `instance-secrets`, with `source/<id>` as
-  additional data, so a sealed value can't be moved to another source. Secrets of sources defined in
+- Source secrets are write-only through the API: responses only report `secret_set`, and neither secrets
+  nor their sealed form are ever logged, returned or exported (pollers get a copy of the definition without
+  it). A `secret_sealed` sent by a client is ignored, and `bifroest.yaml` does not accept the key. Secrets
+  are sealed with a key derived for the purpose `instance-secrets`, with `source/<id>` as additional data, so a sealed value can't be moved to another source. Secrets of sources defined in
   `bifroest.yaml` come from `secret_file` or `secret_env` (names must start with `BIFROEST_`) and stay in
   memory only.
 - If the session key is lost or replaced, all sessions end and stored source secrets can't be read any
-  more (they are dropped with a log line and must be entered again). Back up `secrets/` together with the
+  more (they are ignored with a log line and must be entered again). Back up `secrets/` together with the
   rest of the data directory, and protect the backup like a password.
 
 ## Container hardening

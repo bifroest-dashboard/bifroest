@@ -451,7 +451,7 @@ func TestExportImportRoundtrip(t *testing.T) {
 			got = &c.Links[i]
 		}
 	}
-	if got == nil || got.Icon == nil || !bu.Icons.Has(*got.Icon) {
+	if got == nil || got.Icon == nil || !mustHas(t, bu.Icons, *got.Icon) {
 		t.Fatalf("imported icon missing: %+v", got)
 	}
 	if bl, _ := bu.Store.Backups(); len(bl) != 1 {

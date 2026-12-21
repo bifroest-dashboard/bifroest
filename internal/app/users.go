@@ -107,9 +107,14 @@ func (u *User) StoreIcon(name string, data []byte, quota int64) error {
 	return err
 }
 
-// storeIconLocked writes the icon unless it exists (caller holds u.lock); created reports a new file.
+// storeIconLocked writes the icon unless it exists (caller holds u.lock); created reports a new file. The icon
+// must be durable before anything may reference it: if the write's directory sync failed, the sync is tried
+// once more and a second failure is reported (created stays true: the file is visible), so the caller never
+// publishes a reference to it.
 func (u *User) storeIconLocked(name string, data []byte, quota int64) (created bool, err error) {
-	if u.Icons.Has(name) {
+	if ok, err := u.Icons.Has(name); err != nil {
+		return false, err
+	} else if ok {
 		return false, nil
 	}
 	used, err := u.Icons.Usage()
@@ -119,11 +124,12 @@ func (u *User) storeIconLocked(name string, data []byte, quota int64) (created b
 	if quota > 0 && used+int64(len(data)) > quota {
 		return false, errIconCap
 	}
-	// a committed-but-not-durable icon is visible and may be referenced: it counts as created
-	if err := acceptCommitted(u.Icons.Write(name, data), u.Store.logf); err != nil {
-		return false, err
+	err = u.Icons.Write(name, data)
+	if errors.Is(err, errCommittedNotDurable) {
+		u.Store.logf("icons: %v; syncing again", err)
+		return true, syncIconDir(u.Icons)
 	}
-	return true, nil
+	return err == nil, err
 }
 
 // Users is the concurrency-safe user manager: LRU cache of loaded users, per-uid locks, provisioning.
@@ -363,7 +369,12 @@ func (m *Users) provisionLocked(uid string, p Profile) error {
 		cfg = DefaultConfig()
 	}
 	for k := range cfg.Links { // a template icon that vanished meanwhile becomes a letter icon
-		if cfg.Links[k].Icon != nil && !dst.Has(*cfg.Links[k].Icon) {
+		if cfg.Links[k].Icon == nil {
+			continue
+		}
+		if ok, err := dst.Has(*cfg.Links[k].Icon); err != nil {
+			return err
+		} else if !ok {
 			cfg.Links[k].Icon = nil
 		}
 	}
@@ -375,6 +386,10 @@ func (m *Users) provisionLocked(uid string, p Profile) error {
 		return err
 	}
 	if err := writeProfile(tmp, p, m.logf); err != nil {
+		return err
+	}
+	// the icons links.json references and the staging dir itself must be durable before the commit
+	if err := syncIconDir(dst); err != nil {
 		return err
 	}
 	if err := syncDir(tmp); err != nil {
@@ -584,8 +599,15 @@ func (m *Users) List() ([]UserInfo, error) {
 			continue
 		}
 		ui := UserInfo{UID: e.Name(), Username: p.Username, Name: p.Name, Created: p.Created, LastLogin: p.LastLogin, Admin: p.LastAdmin}
-		if b, err := os.ReadFile(filepath.Join(dir, "links.json")); err == nil {
-			if c, err := ParseConfig(b); err == nil {
+		b, err := os.ReadFile(filepath.Join(dir, "links.json"))
+		switch {
+		case errors.Is(err, os.ErrNotExist): // created with the default dashboard at the first load
+		case err != nil:
+			m.logf("users: links of %s unreadable: %v", e.Name(), err)
+		default:
+			if c, err := ParseConfig(b); err != nil {
+				m.logf("users: links of %s invalid: %v", e.Name(), err)
+			} else {
 				ui.Links = len(c.Links)
 			}
 		}

@@ -38,7 +38,7 @@ type App struct {
 	users   *Users
 	inst    *Instance
 	sources *Sources
-	secrets *SecretStore
+	secS    *Sealer    // instance-secrets: sealed source secrets in instance.json
 	srcMu   sync.Mutex // serializes status source changes (instance.json + secrets + pollers)
 	prov    *Provider
 	sess    *Sealer
@@ -340,7 +340,16 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/logged-out", a.staticPage("public/logged-out.html"))
 	mux.HandleFunc("GET /auth/pub.css", a.asset("public/pub.css"))
 	mux.HandleFunc("GET /{$}", a.requireAuth(false, a.handleIndex))
-	mux.HandleFunc("GET /assets/{name}", a.requireAuth(true, a.handleAsset))
+	// logo (favicon) and font are public: browsers fetch the favicon on the public pages too; app code and
+	// styles stay behind the session
+	authAsset := a.requireAuth(true, a.handleAsset)
+	mux.HandleFunc("GET /assets/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if publicAssets[r.PathValue("name")] {
+			a.handleAsset(w, r)
+			return
+		}
+		authAsset(w, r)
+	})
 	mux.HandleFunc("GET /i18n/{file}", a.requireAuth(true, a.handleCatalog))
 	mux.HandleFunc("GET /icons/{name}", a.requireAuth(true, a.handleIcon))
 	mux.HandleFunc("GET /api/me", a.requireAuth(true, a.handleMe))
@@ -440,6 +449,9 @@ func (a *App) asset(name string) http.HandlerFunc {
 		w.Write(b)
 	}
 }
+
+// publicAssets are served without a session (non-sensitive, needed by the public pages and as favicon).
+var publicAssets = map[string]bool{"logo.svg": true, "inter.woff2": true}
 
 func (a *App) handleAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")

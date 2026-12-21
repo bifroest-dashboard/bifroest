@@ -17,9 +17,6 @@ import (
 	"time"
 )
 
-// testHookMigrateSwap: tests simulate a failure after the new user dir is complete, before the swap.
-var testHookMigrateSwap func() error
-
 type MigrateResult struct {
 	UID      string
 	Username string
@@ -28,6 +25,9 @@ type MigrateResult struct {
 	Icons    int
 	Kuma     bool
 }
+
+// errUnsuitable: a source file is not a regular file or too large (content to skip, unlike a read error).
+var errUnsuitable = errors.New("not a regular file of acceptable size")
 
 func readRootFile(r *os.Root, name string, max int64) ([]byte, error) {
 	f, err := r.Open(name)
@@ -40,10 +40,10 @@ func readRootFile(r *os.Root, name string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", name)
+		return nil, fmt.Errorf("%s: %w", name, errUnsuitable)
 	}
 	if st.Size() > max {
-		return nil, fmt.Errorf("%s: too large", name)
+		return nil, fmt.Errorf("%s: too large: %w", name, errUnsuitable)
 	}
 	return io.ReadAll(io.LimitReader(f, max))
 }
@@ -60,9 +60,9 @@ func readRootDir(r *os.Root, name string) ([]fs.DirEntry, error) {
 	return f.ReadDir(-1)
 }
 
-// MigrateV1 migrates the v1 data dir `from` into set.DataDir. An existing target user is refused unless
-// force is set (then the old target is moved to the trash first).
-func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)) (*MigrateResult, error) {
+// MigrateV1 migrates the v1 data dir `from` into set.DataDir. An existing target user is always refused (no
+// in-place replace): the admin deletes that user first, so no step ever has to remove a user.
+func MigrateV1(set *Settings, from string, logf func(string, ...any)) (*MigrateResult, error) {
 	src, err := os.OpenRoot(from)
 	if err != nil {
 		return nil, fmt.Errorf("source: %w", err)
@@ -96,7 +96,9 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 	var legacy struct {
 		Kuma *KumaRef `json:"kuma"`
 	}
-	_ = json.Unmarshal(lb, &legacy)
+	if err := json.Unmarshal(lb, &legacy); err != nil { // ParseConfig accepted it, so this cannot fail
+		return nil, fmt.Errorf("source links.json: %w", err)
+	}
 
 	uid := UserID(set.Issuer, owner.Sub)
 	res := &MigrateResult{UID: uid, Username: clip(owner.Username, 100), Links: len(cfg.Links)}
@@ -105,10 +107,19 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		return nil, err
 	}
 	target := users.userDir(uid)
-	_, err = os.Lstat(target)
-	replace := err == nil
-	if replace && !force {
-		return nil, fmt.Errorf("target users/%s exists (use -force to replace it; the old one goes to the trash)", uid)
+	if _, err := os.Lstat(target); err == nil {
+		return nil, fmt.Errorf("target users/%s already exists; nothing was migrated. Delete that user first (admin panel: Users, delete; it moves to the trash), or with Bifröst stopped move %s out of the data dir, then run migrate-v1 again", uid, target)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("target users/%s: %w", uid, err)
+	}
+	// the migrated links.json must load with the same limits as every other one (the conversion of the
+	// v1 monitor ids makes the file larger than the input), checked before anything is written
+	data, err := encodeConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ParseConfig(data); err != nil {
+		return nil, fmt.Errorf("migrated links.json would not load (%v); shrink the v1 dashboard (fewer links or shorter texts) and run migrate-v1 again; nothing was migrated", err)
 	}
 	// the v1 status page becomes the status source "legacy" (admins only until an admin changes it); the links'
 	// old "monitor": <id> refer to it as {"source": "legacy", "monitor": "<id>"}. Checked up front, applied
@@ -139,8 +150,8 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		}
 	}
 
-	// Everything is built in a temp dir next to the target (same file system); the existing user is moved to
-	// the trash only once the new one is complete, so a failed run never loses the current data.
+	// Everything is built in a temp dir next to the target (same file system) and becomes visible with one
+	// rename, so a half-migrated user never exists.
 	tmp, err := os.MkdirTemp(users.usersDir(), ".migrate-"+uid+"-")
 	if err != nil {
 		return nil, err
@@ -152,10 +163,6 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		}
 	}()
 	if err := os.Chmod(tmp, 0o700); err != nil {
-		return nil, err
-	}
-	data, err := encodeConfig(cfg)
-	if err != nil {
 		return nil, err
 	}
 	// files in tmp are staging: tmp is synced as a whole before it is committed, so a not durable write is fine
@@ -172,8 +179,12 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 			continue
 		}
 		b, err := readRootFile(src, filepath.Join("backups", e.Name()), maxConfigSize)
+		if errors.Is(err, errUnsuitable) {
+			logf("migrate: skipping backup %s: %v", e.Name(), err)
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("source backup %s: %w", e.Name(), err)
 		}
 		if _, err := ParseConfig(b); err != nil {
 			logf("migrate: skipping invalid backup %s: %v", e.Name(), err)
@@ -186,7 +197,11 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 			return nil, err
 		}
 		if info, err := e.Info(); err == nil { // keep the backup time shown in the versions list
-			os.Chtimes(filepath.Join(tmp, "backups", e.Name()), info.ModTime(), info.ModTime())
+			if err := os.Chtimes(filepath.Join(tmp, "backups", e.Name()), info.ModTime(), info.ModTime()); err != nil {
+				logf("migrate: keeping the time of backup %s failed: %v", e.Name(), err)
+			}
+		} else {
+			logf("migrate: time of backup %s unknown: %v", e.Name(), err)
 		}
 		res.Backups++
 	}
@@ -204,9 +219,12 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 			continue
 		}
 		b, err := readRootFile(src, filepath.Join("icons", e.Name()), maxIconBytes)
-		if err != nil {
+		if errors.Is(err, errUnsuitable) {
 			logf("migrate: skipping icon %s: %v", e.Name(), err)
 			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("source icon %s: %w", e.Name(), err)
 		}
 		if _, err := SniffIcon(b); err != nil {
 			logf("migrate: skipping invalid icon %s: %v", e.Name(), err)
@@ -217,12 +235,20 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		}
 		res.Icons++
 	}
-	if ub, err := readRootFile(src, "ui.json", 4096); err == nil {
+	switch ub, err := readRootFile(src, "ui.json", 4096); {
+	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, errUnsuitable):
+		logf("migrate: skipping ui.json: %v", err)
+	case err != nil:
+		return nil, fmt.Errorf("source ui.json: %w", err)
+	default:
 		var p UIPrefs
-		if json.Unmarshal(ub, &p) == nil && p.valid() {
-			if err := NewUIStore(tmp, logf).Set(p); err != nil {
-				return nil, err
-			}
+		if err := json.Unmarshal(ub, &p); err != nil || !p.valid() {
+			logf("migrate: skipping invalid ui.json (look settings start at the defaults)")
+			break
+		}
+		if err := NewUIStore(tmp, logf).Set(p); err != nil {
+			return nil, err
 		}
 	}
 	created := time.Now().UTC().Truncate(time.Second)
@@ -238,12 +264,16 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		}
 	}
 
-	// Commit order (each step is one atomic rename): 1) instance.json gains the source "legacy", 2) the old
-	// user moves to the trash, 3) the new user dir moves into place. A failure before a step's rename leaves
-	// that step undone and the earlier ones are rolled back; a step that is visible but whose directory sync
-	// failed counts as done (logged), so nothing a visible file references is ever removed. A crash after 1)
-	// leaves an extra admin-only source (a re-run reuses it); after 2) the old user is in trash/ and a re-run
-	// without -force completes the migration.
+	// users/ may have been created above: its own entry must be durable before a user inside it is committed
+	if err := syncDir(set.DataDir); err != nil {
+		return nil, err
+	}
+
+	// Commit order (each step is one atomic rename): 1) instance.json gains the source "legacy", 2) the new
+	// user dir moves into place. Every crash point leaves a state that loads: before 1) nothing changed; after
+	// 1) there is one extra admin-only source and no user (a re-run reuses the source); after 2) the migration
+	// is complete. A failure before 2)'s rename rolls 1) back (best effort; if that fails too, the extra source
+	// stays and is reported). A step that is visible but whose directory sync failed counts as done (logged).
 	var prevLegacy *SourceConfig
 	var prevKuma *KumaRef
 	if inst != nil {
@@ -263,10 +293,10 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		}
 		res.Kuma = true
 	}
-	// undoInstance rolls step 1 back after a later step failed before its commit.
-	undoInstance := func(cause error) error {
+	err = commitRename(tmp, target)
+	if errors.Is(err, errNotCommitted) {
 		if inst == nil {
-			return cause
+			return nil, err
 		}
 		rerr := inst.Update(func(d *InstanceData) error {
 			d.LegacyKuma = prevKuma
@@ -283,36 +313,12 @@ func MigrateV1(set *Settings, from string, force bool, logf func(string, ...any)
 		})
 		if rerr != nil {
 			logf("migrate: restoring instance.json failed: %v", rerr)
-			return fmt.Errorf("%w (instance.json keeps the status source %q: restoring it failed: %v)", cause, legacySourceID, rerr)
+			return nil, fmt.Errorf("%w (instance.json keeps the status source %q: restoring it failed: %v)", err, legacySourceID, rerr)
 		}
-		return cause
-	}
-	if testHookMigrateSwap != nil {
-		if err := testHookMigrateSwap(); err != nil {
-			return nil, undoInstance(err)
-		}
-	}
-	trashed := ""
-	if replace {
-		if trashed, err = users.Delete(uid); err != nil {
-			return nil, undoInstance(fmt.Errorf("move existing target to trash: %w", err))
-		}
-	}
-	err = commitRename(tmp, target)
-	if errors.Is(err, errNotCommitted) {
-		if trashed != "" { // put the old user back
-			if rerr := commitRename(filepath.Join(users.trashDir(), trashed), target); errors.Is(rerr, errNotCommitted) {
-				logf("migrate: restoring users/%s from trash/%s failed: %v", uid, trashed, rerr)
-				return nil, undoInstance(fmt.Errorf("%w (old user remains in trash/%s: %v)", err, trashed, rerr))
-			}
-		}
-		return nil, undoInstance(err)
+		return nil, err
 	}
 	ok = true
 	acceptCommitted(err, logf) // visible: the migration is done even if the directory sync failed
-	if trashed != "" {
-		logf("migrate: existing users/%s moved to trash/%s", uid, trashed)
-	}
 	return res, nil
 }
 

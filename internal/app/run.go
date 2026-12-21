@@ -62,10 +62,11 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	a.users = NewUsers(dir, set.Limits, a.logf)
 	a.users.template = inst.CopyTemplate
 	a.prov = NewProvider(set.Issuer, set.ClientID, set.ClientSecret, nil)
-	if a.secrets, err = LoadSecretStore(dir, secS, a.logf); err != nil {
+	a.secS = secS
+	if err := foldLegacySecrets(inst, secS, a.logf); err != nil {
 		return nil, err
 	}
-	a.pruneOrphanSecrets()
+	inst.PruneTemplateDirs()
 	a.sources = NewSources(a.logf)
 	a.applySources()
 	return a, nil

@@ -2,9 +2,13 @@
 
 package app
 
-// instance-secrets.json: secrets of UI-managed status sources (API keys, auth values), each sealed with
-// AES-256-GCM (key derived from the session key, purpose "instance-secrets", bound to the source id).
-// Write-only through the API: nothing ever returns or logs a secret value. Author: Capri
+// Secrets of UI-managed status sources (API keys, auth values). Each one is sealed with AES-256-GCM (key
+// derived from the session key, purpose "instance-secrets", bound to the source id) and stored in the source's
+// own instance.json entry (secret_sealed), so one atomic write changes definition and secret together.
+// Write-only through the API: nothing ever returns or logs a secret or its sealed form. Author: Capri
+//
+// Release 0.1.0 kept the sealed values in a separate instance-secrets.json; foldLegacySecrets moves them into
+// instance.json once at startup.
 
 import (
 	"crypto/sha256"
@@ -14,22 +18,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"sync"
 )
 
-type secretFile struct {
-	Version int               `json:"version"`
-	Sources map[string]string `json:"sources"`
-}
-
-type SecretStore struct {
-	path string
-	seal *Sealer
-	logf func(string, ...any)
-	mu   sync.Mutex
-	vals map[string]string
-}
+const legacySecretsFile = "instance-secrets.json"
 
 func secretAAD(id string) string { return "source/" + id }
 
@@ -42,95 +33,91 @@ func sealHash(s string) string {
 	return hex.EncodeToString(h[:8])
 }
 
-// LoadSecretStore reads instance-secrets.json; entries that cannot be opened (e.g. a new session key) are
-// dropped with a log line, so the admin can enter them again.
-func LoadSecretStore(dir string, s *Sealer, logf func(string, ...any)) (*SecretStore, error) {
-	st := &SecretStore{path: filepath.Join(dir, "instance-secrets.json"), seal: s, logf: logf, vals: map[string]string{}}
-	b, err := os.ReadFile(st.path)
-	if errors.Is(err, os.ErrNotExist) {
-		return st, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > 1<<20 {
-		return nil, errors.New("instance-secrets.json too large")
-	}
-	var f secretFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("instance-secrets.json: %w", err)
-	}
-	for id, sealed := range f.Sources {
-		var v string
-		if !idRe.MatchString(id) || s.Open(sealed, secretAAD(id), &v) != nil {
-			logf("status: secret of source %q unreadable (session key changed?), please set it again", clip(id, 48))
-			continue
-		}
-		st.vals[id] = v
-	}
-	return st, nil
-}
-
-func (s *SecretStore) Get(id string) string { s.mu.Lock(); defer s.mu.Unlock(); return s.vals[id] }
-func (s *SecretStore) Has(id string) bool   { return s.Get(id) != "" }
-
-// Set stores (or with v == "" removes) the secret of one source and rewrites the file (0600). The in-memory
-// value changes exactly when the file does (a committed-but-not-durable write counts as written).
-func (s *SecretStore) Set(id, v string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := make(map[string]string, len(s.vals)+1)
-	for k, x := range s.vals {
-		next[k] = x
-	}
+// sealSecret seals v for source id ("" stays "": no secret).
+func sealSecret(s *Sealer, id, v string) (string, error) {
 	if v == "" {
-		delete(next, id)
-	} else {
-		next[id] = v
+		return "", nil
 	}
-	return s.writeLocked(next)
+	return s.Seal(v, secretAAD(id))
 }
 
-// PruneExcept removes the secrets of sources that no longer exist (left behind by an interrupted create or
-// delete) and returns their ids. Such secrets are never used: a new source with the same id starts without one.
-func (s *SecretStore) PruneExcept(known map[string]bool) ([]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	next := make(map[string]string, len(s.vals))
-	var gone []string
-	for k, x := range s.vals {
-		if known[k] {
-			next[k] = x
-		} else {
-			gone = append(gone, k)
-		}
+// openSecret opens a source's sealed secret ("" = none).
+func openSecret(s *Sealer, c SourceConfig) (string, error) {
+	if c.SecretSealed == "" {
+		return "", nil
 	}
-	if len(gone) == 0 {
-		return nil, nil
+	var v string
+	if err := s.Open(c.SecretSealed, secretAAD(c.ID), &v); err != nil {
+		return "", errors.New("sealed secret unreadable (session key changed?)")
 	}
-	sort.Strings(gone)
-	return gone, s.writeLocked(next)
+	return v, nil
 }
 
-func (s *SecretStore) writeLocked(next map[string]string) error {
-	f := secretFile{Version: 1, Sources: map[string]string{}}
-	for k, x := range next {
-		sealed, err := s.seal.Seal(x, secretAAD(k))
-		if err != nil {
-			return err
-		}
-		f.Sources[k] = sealed
+// foldLegacySecrets moves the sealed secrets of instance-secrets.json (0.1.0) into the sources' entries in
+// instance.json with one write that also sets secrets_folded, then removes the old file. Every step is
+// restartable: before the instance.json commit nothing changed; after it the old file is only removed (never
+// read again), so a secret cleared later can never come back from it.
+func foldLegacySecrets(inst *Instance, s *Sealer, logf func(string, ...any)) error {
+	p := filepath.Join(inst.dir, legacySecretsFile)
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", legacySecretsFile, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
+	if !inst.Get().SecretsFolded {
+		if len(b) > 1<<20 {
+			return fmt.Errorf("%s too large", legacySecretsFile)
+		}
+		var f struct {
+			Sources map[string]string `json:"sources"`
+		}
+		if err := json.Unmarshal(b, &f); err != nil {
+			return fmt.Errorf("%s: %w", legacySecretsFile, err)
+		}
+		moved := 0
+		err := inst.Update(func(d *InstanceData) error {
+			known := map[string]bool{}
+			for i := range d.StatusSources {
+				c := &d.StatusSources[i]
+				known[c.ID] = true
+				sealed, ok := f.Sources[c.ID]
+				if !ok || c.SecretSealed != "" {
+					continue
+				}
+				probe := *c
+				probe.SecretSealed = sealed
+				if _, err := openSecret(s, probe); err != nil || len(sealed) > maxSealedLen || !sealedRe.MatchString(sealed) {
+					logf("status: secret of source %q unreadable (session key changed?), please set it again", c.ID)
+					continue
+				}
+				if inst.Oversized(c.ID) { // such a source is only stored unchanged until an admin shrinks it
+					logf("status: source %q is larger than %d KiB; its secret was not kept, please set it again when fixing the source", c.ID, maxSourceBytes>>10)
+					continue
+				}
+				c.SecretSealed = sealed
+				moved++
+			}
+			for id := range f.Sources {
+				if !known[id] {
+					logf("status: dropping the stored secret of unknown source %q", clip(id, 48))
+				}
+			}
+			d.SecretsFolded = true
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("moving %s into instance.json: %w", legacySecretsFile, err)
+		}
+		logf("status: moved %d source secret(s) from %s into instance.json", moved, legacySecretsFile)
 	}
-	if err := acceptCommitted(atomicWrite(s.path, append(b, '\n'), 0o600), s.logf); err != nil {
-		return err
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		logf("status: removing %s failed (it is no longer read): %v", legacySecretsFile, err)
+		return nil
 	}
-	s.vals = next
+	if err := syncDir(inst.dir); err != nil {
+		logf("status: syncing the data dir after removing %s failed: %v", legacySecretsFile, err)
+	}
 	return nil
 }

@@ -189,7 +189,7 @@ func TestMigrateV1CommitModel(t *testing.T) {
 	t.Run("instance.json visible, sync fails", func(t *testing.T) {
 		set := newSet(t)
 		n := failPath(t, &testHookPostRename, "instance.json", 0)
-		res, err := MigrateV1(&set, src, false, nop)
+		res, err := MigrateV1(&set, src, nop)
 		if err != nil || n.Load() == 0 {
 			t.Fatalf("migration with a not durable instance.json: %v (hook hits %d)", err, n.Load())
 		}
@@ -209,38 +209,23 @@ func TestMigrateV1CommitModel(t *testing.T) {
 			return nil
 		}
 		t.Cleanup(func() { testHookPostRename = nil })
-		if _, err := MigrateV1(&set, src, false, nop); err != nil || n.Load() == 0 {
+		if _, err := MigrateV1(&set, src, nop); err != nil || n.Load() == 0 {
 			t.Fatalf("migration with a not durable user dir: %v (hook hits %d)", err, n.Load())
 		}
 		check(t, set.DataDir, 1, 1)
 	})
-	t.Run("user dir rename fails: everything rolled back", func(t *testing.T) {
+	t.Run("user dir rename fails: instance.json rolled back", func(t *testing.T) {
 		set := newSet(t)
-		res, err := MigrateV1(&set, src, false, nop)
-		if err != nil {
+		inst, _ := LoadInstance(set.DataDir, nil)
+		prev := SourceConfig{ID: legacySourceID, Type: srcKumaPage, Name: "Admin renamed", URL: "https://other.example.com", Slug: "x", Enabled: true}
+		if err := inst.Update(func(d *InstanceData) error { d.StatusSources = []SourceConfig{prev}; return nil }); err != nil {
 			t.Fatal(err)
 		}
-		marker := filepath.Join(set.DataDir, "users", res.UID, "links.json")
-		os.WriteFile(marker, []byte(`{"version":99,"categories":[{"id":"keep","name":"Keep"}],"links":[]}`), 0o600)
-		want := string(mustRead(t, marker))
-		inst, _ := LoadInstance(set.DataDir, nil)
-		inst.Update(func(d *InstanceData) error { d.StatusSources[0].Name = "Admin renamed"; return nil })
-		// only the first rename into users/<uid> fails; putting the old user back succeeds
-		testHookPreRename = func(p string) error {
-			if filepath.Base(p) == res.UID && testHookPreRename != nil {
-				testHookPreRename = nil
-				return errInjected
-			}
-			return nil
-		}
-		t.Cleanup(func() { testHookPreRename = nil })
-		if _, err := MigrateV1(&set, src, true, nop); err == nil {
+		failPath(t, &testHookPreRename, UserID(set.Issuer, "sub-alice"), 0)
+		if _, err := MigrateV1(&set, src, nop); err == nil {
 			t.Fatal("rename failure not reported")
 		}
-		if string(mustRead(t, marker)) != want {
-			t.Fatal("old user not restored")
-		}
-		check(t, set.DataDir, 1, 1)
+		check(t, set.DataDir, 0, 1)
 		after, _ := LoadInstance(set.DataDir, nil)
 		if after.Get().StatusSources[0].Name != "Admin renamed" {
 			t.Fatal("the previous source \"legacy\" was not restored")
@@ -248,12 +233,12 @@ func TestMigrateV1CommitModel(t *testing.T) {
 	})
 }
 
-// --- R2-03: admin source changes with failures after the rename ---
+// --- R2-03 / R3-02: a source definition and its secret are one instance.json write ---
 
 func TestSourceChangeCommitModel(t *testing.T) {
 	e := newEnv(t)
 	sa, ta := e.loginAs("sub-alice", "alice", []string{"bifroest_admin"})
-	t.Cleanup(func() { testHookSecretWrite, testHookInstanceWrite = nil, nil })
+	t.Cleanup(func() { testHookInstanceWrite = nil })
 	if w := e.do("POST", "/api/admin/sources", strings.NewReader(httpSourceJSON("s1", 1, 30, `,"auth":"bearer","secret":"old-secret"`)), mutHdr(ta), sa); w.Code != 201 {
 		t.Fatalf("create -> %d %s", w.Code, w.Body.String())
 	}
@@ -268,15 +253,10 @@ func TestSourceChangeCommitModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, _ := LoadOrCreateKey(filepath.Join(e.dir, "secrets", "session_key"))
-		secS, _ := NewSealer(key, "instance-secrets")
-		sec, err := LoadSecretStore(e.dir, secS, func(string, ...any) {})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var diskName, memName, pollName string
+		var diskName, memName, pollName, diskSecret string
 		for _, c := range inst.Get().StatusSources {
 			diskName = c.Name
+			diskSecret, _ = openSecret(e.app.secS, c)
 		}
 		for _, c := range e.app.inst.Get().StatusSources {
 			memName = c.Name
@@ -285,82 +265,42 @@ func TestSourceChangeCommitModel(t *testing.T) {
 		for _, p := range e.app.sources.list() {
 			c, _ := p.config()
 			pollName, pollSig = c.Name, p.sig
+			if c.SecretSealed != "" {
+				t.Fatalf("%s: poller holds the sealed secret", stage)
+			}
 		}
 		if diskName != name || memName != name || pollName != name {
 			t.Fatalf("%s: name disk %q memory %q poller %q, want %q", stage, diskName, memName, pollName, name)
 		}
-		if sec.Get("s1") != secret || e.app.secrets.Get("s1") != secret {
+		if diskSecret != secret || e.app.sourceSecret(e.app.inst.Get().StatusSources[0]) != secret {
 			t.Fatalf("%s: secret on disk or in memory is not the expected one", stage)
 		}
 		c := e.app.inst.Get().StatusSources[0]
+		c.SecretSealed = ""
 		if pollSig != fetchSig(c, secret) {
 			t.Fatalf("%s: poller does not run the stored secret", stage)
 		}
 	}
-	// instance.json visible but not durable: success, the new secret is kept
+	consistent("created", "s1", "old-secret")
+	// instance.json visible but not durable: success, the new definition and secret are kept
 	n := failPath(t, &testHookPostRename, "instance.json", 0)
 	if c := update("Two", "secret-2"); c != 200 || n.Load() == 0 {
 		t.Fatalf("not durable instance.json -> %d", c)
 	}
 	testHookPostRename = nil
 	consistent("instance post-rename", "Two", "secret-2")
-	// instance-secrets.json visible but not durable: success
-	n = failPath(t, &testHookPostRename, "instance-secrets.json", 0)
-	if c := update("Three", "secret-3"); c != 200 || n.Load() == 0 {
-		t.Fatalf("not durable secrets -> %d", c)
+	// not committed (before the rename): 500, definition and secret both unchanged
+	n = failPath(t, &testHookPreRename, "instance.json", 0)
+	if c := update("Three", "secret-3"); c != 500 || n.Load() == 0 {
+		t.Fatalf("failed instance.json -> %d", c)
 	}
-	testHookPostRename = nil
-	consistent("secrets post-rename", "Three", "secret-3")
-	// instance.json not replaced and the secret rollback fails too: 500, pollers follow what is stored
-	testHookInstanceWrite = func() error { return errInjected }
-	calls := 0
-	testHookSecretWrite = func() error {
-		if calls++; calls > 1 {
-			return errInjected
-		}
-		return nil
+	testHookPreRename = nil
+	consistent("instance pre-rename", "Two", "secret-2")
+	// an update without a secret keeps the stored one
+	if c := update("Four", ""); c != 200 {
+		t.Fatalf("update without secret -> %d", c)
 	}
-	if c := update("Four", "secret-4"); c != 500 {
-		t.Fatalf("failed rollback -> %d", c)
-	}
-	testHookInstanceWrite, testHookSecretWrite = nil, nil
-	consistent("failed rollback", "Three", "secret-4")
-	if !strings.Contains(e.log.String(), "restoring the previous secret failed") {
-		t.Fatal("failed rollback not logged")
-	}
-}
-
-func TestStartupReconcilesSourceSecrets(t *testing.T) {
-	e := newEnv(t)
-	sa, ta := e.loginAs("sub-alice", "alice", []string{"bifroest_admin"})
-	if w := e.do("POST", "/api/admin/sources", strings.NewReader(httpSourceJSON("s1", 1, 30, `,"auth":"bearer","secret":"s1-secret"`)), mutHdr(ta), sa); w.Code != 201 {
-		t.Fatalf("create -> %d", w.Code)
-	}
-	// a create interrupted after the secret (orphan), a delete interrupted after the secret (source without one)
-	if err := e.app.secrets.Set("ghost", "orphan-secret"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.app.secrets.Set("s1", ""); err != nil {
-		t.Fatal(err)
-	}
-	var lb syncBuilder
-	set := testSettings(e.iss.srv.URL)
-	set.DataDir = e.dir
-	a, err := New(&set, log.New(&lb, "", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.secrets.Get("ghost") != "" || strings.Contains(string(mustRead(t, filepath.Join(e.dir, "instance-secrets.json"))), "ghost") {
-		t.Fatal("orphan secret kept")
-	}
-	if !strings.Contains(lb.String(), "unknown sources") {
-		t.Fatal("orphan cleanup not logged")
-	}
-	for _, v := range a.sourceViews(nil) {
-		if v.ID == "s1" && v.SecretSet {
-			t.Fatal("source without stored secret reports secret_set")
-		}
-	}
+	consistent("keep secret", "Four", "secret-2")
 }
 
 // --- R2-04 / R2-07: migrate-v1 refuses what could never work, before writing anything ---
@@ -371,7 +311,7 @@ func TestMigrateV1RefusesUnusableInput(t *testing.T) {
 	set := testSettings("https://idp.example.com")
 	set.DataDir = t.TempDir()
 	os.WriteFile(filepath.Join(src, "owner.json"), []byte(`{"sub":"has space","username":"alice"}`), 0o600)
-	if _, err := MigrateV1(&set, src, false, nop); err == nil || !strings.Contains(err.Error(), "not accepted at login") || !strings.Contains(err.Error(), `"has space"`) {
+	if _, err := MigrateV1(&set, src, nop); err == nil || !strings.Contains(err.Error(), "not accepted at login") || !strings.Contains(err.Error(), `"has space"`) {
 		t.Fatalf("invalid sub: %v", err)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
@@ -382,14 +322,14 @@ func TestMigrateV1RefusesUnusableInput(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(src, "owner.json"), []byte(`{"sub":"sub-alice","username":"alice"}`), 0o600)
 	set.StatusSources = []SourceConfig{{ID: legacySourceID, Type: srcKumaPage, Name: "Mine", URL: "https://kuma.example.com", Slug: "x", Enabled: true}}
-	if _, err := MigrateV1(&set, src, false, nop); err == nil || !strings.Contains(err.Error(), "bifroest.yaml already defines") {
+	if _, err := MigrateV1(&set, src, nop); err == nil || !strings.Contains(err.Error(), "bifroest.yaml already defines") {
 		t.Fatalf("yaml legacy collision: %v", err)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
 		t.Fatal("refused migration created a user")
 	}
 	set.StatusSources = nil
-	if _, err := MigrateV1(&set, src, false, nop); err != nil {
+	if _, err := MigrateV1(&set, src, nop); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -264,16 +264,16 @@ func TestInstanceCapsFitReader(t *testing.T) {
 func TestSourceSecretTransactional(t *testing.T) {
 	e := newEnv(t)
 	sa, ta := e.loginAs("sub-alice", "alice", []string{"bifroest_admin"})
-	t.Cleanup(func() { testHookSecretWrite, testHookInstanceWrite = nil, nil })
+	t.Cleanup(func() { testHookInstanceWrite = nil })
 	create := httpSourceJSON("s1", 1, 30, `,"auth":"bearer","secret":"old-secret"`)
 	if w := e.do("POST", "/api/admin/sources", strings.NewReader(create), mutHdr(ta), sa); w.Code != 201 {
 		t.Fatalf("create -> %d %s", w.Code, w.Body.String())
 	}
 	state := func() (string, string, string) {
-		name := ""
+		name, secret := "", ""
 		for _, c := range e.app.inst.Get().StatusSources {
 			if c.ID == "s1" {
-				name = c.Name
+				name, secret = c.Name, e.app.sourceSecret(c)
 			}
 		}
 		poller := ""
@@ -282,7 +282,7 @@ func TestSourceSecretTransactional(t *testing.T) {
 				poller = c.Name
 			}
 		}
-		return name, e.app.secrets.Get("s1"), poller
+		return name, secret, poller
 	}
 	unchanged := func(stage string) {
 		t.Helper()
@@ -291,35 +291,20 @@ func TestSourceSecretTransactional(t *testing.T) {
 		}
 	}
 	update := strings.Replace(httpSourceJSON("s1", 1, 30, `,"auth":"bearer","secret":"new-secret"`), `"name":"s1"`, `"name":"Renamed"`, 1)
-	// secret write fails: nothing changes, 500
-	testHookSecretWrite = func() error { return errInjected }
-	if w := e.do("PUT", "/api/admin/sources/s1", strings.NewReader(update), mutHdr(ta), sa); w.Code != 500 {
-		t.Fatalf("update with failing secret write -> %d", w.Code)
-	}
-	unchanged("secret failure")
-	// instance.json write fails after the secret was written: the old secret is restored
-	testHookSecretWrite, testHookInstanceWrite = nil, func() error { return errInjected }
+	testHookInstanceWrite = func() error { return errInjected }
 	if w := e.do("PUT", "/api/admin/sources/s1", strings.NewReader(update), mutHdr(ta), sa); w.Code != 500 {
 		t.Fatalf("update with failing instance write -> %d", w.Code)
 	}
-	unchanged("instance failure")
-	// delete: a failing secret removal reports failure and keeps the source
-	testHookInstanceWrite, testHookSecretWrite = nil, func() error { return errInjected }
-	if w := e.do("DELETE", "/api/admin/sources/s1", strings.NewReader("{}"), mutHdr(ta), sa); w.Code != 500 {
-		t.Fatalf("delete with failing secret removal -> %d", w.Code)
-	}
-	unchanged("delete secret failure")
-	testHookSecretWrite, testHookInstanceWrite = nil, func() error { return errInjected }
+	unchanged("update failure")
 	if w := e.do("DELETE", "/api/admin/sources/s1", strings.NewReader("{}"), mutHdr(ta), sa); w.Code != 500 {
 		t.Fatalf("delete with failing instance write -> %d", w.Code)
 	}
-	unchanged("delete instance failure")
-	// create: a failing instance write leaves no secret behind
+	unchanged("delete failure")
 	if w := e.do("POST", "/api/admin/sources", strings.NewReader(httpSourceJSON("s2", 1, 30, `,"auth":"bearer","secret":"s2-secret"`)), mutHdr(ta), sa); w.Code != 500 {
 		t.Fatalf("create with failing instance write -> %d", w.Code)
 	}
-	if e.app.secrets.Get("s2") != "" {
-		t.Fatal("secret of a source that was never created stays stored")
+	if strings.Contains(string(mustRead(t, filepath.Join(e.dir, "instance.json"))), `"s2"`) {
+		t.Fatal("source that was never created is stored")
 	}
 	// all good: both change
 	testHookInstanceWrite = nil
@@ -467,51 +452,34 @@ func TestExportImportNearQuota(t *testing.T) {
 	}
 }
 
-// --- BF-09: migrate-v1 changes instance.json only after the user swap, within the source cap ---
+// --- BF-09 / R3-05: a failed migrate-v1 rolls instance.json back; within the source cap ---
 
 func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 	nop := func(string, ...any) {}
-	t.Cleanup(func() { testHookMigrateSwap, testHookInstanceWrite = nil, nil })
-	// 1) failure right before the swap (instance.json already has the source): instance.json is rolled back
+	// 1) the user dir rename fails (instance.json already has the source): instance.json is rolled back
 	set := testSettings("https://idp.example.com")
 	set.DataDir = t.TempDir()
 	src, _ := writeV1Dir(t)
-	testHookMigrateSwap = func() error { return errInjected }
-	if _, err := MigrateV1(&set, src, false, nop); err == nil {
-		t.Fatal("swap failure not reported")
+	failPath(t, &testHookPreRename, UserID(set.Issuer, "sub-alice"), 0)
+	if _, err := MigrateV1(&set, src, nop); err == nil {
+		t.Fatal("rename failure not reported")
 	}
-	testHookMigrateSwap = nil
+	testHookPreRename = nil
 	if inst, err := LoadInstance(set.DataDir, nil); err != nil || len(inst.Get().StatusSources) != 0 {
-		t.Fatalf("instance.json keeps the source although the user swap failed: %v", err)
+		t.Fatalf("instance.json keeps the source although the user was not created: %v", err)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
-		t.Fatalf("users dir has %d entries after a failed swap", len(ents))
+		t.Fatalf("users dir has %d entries after a failed migration", len(ents))
 	}
-	// 2) instance.json write fails after the swap: the swap is rolled back (old user back, no new one)
-	res, err := MigrateV1(&set, src, false, nop)
-	if err != nil {
-		t.Fatal(err)
-	}
-	instBefore := mustRead(t, filepath.Join(set.DataDir, "instance.json"))
-	marker := filepath.Join(set.DataDir, "users", res.UID, "links.json")
-	os.WriteFile(marker, []byte(`{"version":99,"categories":[{"id":"keep","name":"Keep"}],"links":[]}`), 0o600)
-	want := string(mustRead(t, marker))
+	// 2) instance.json cannot be written: nothing is created
 	testHookInstanceWrite = func() error { return errInjected }
-	if _, err := MigrateV1(&set, src, true, nop); err == nil {
+	t.Cleanup(func() { testHookInstanceWrite = nil })
+	if _, err := MigrateV1(&set, src, nop); err == nil {
 		t.Fatal("instance failure not reported")
 	}
 	testHookInstanceWrite = nil
-	if string(mustRead(t, marker)) != want {
-		t.Fatal("old user not restored after the instance.json failure")
-	}
-	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "trash")); len(ents) != 0 {
-		t.Fatalf("trash not empty after rollback: %d", len(ents))
-	}
-	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 1 {
-		t.Fatalf("users dir has %d entries after rollback", len(ents))
-	}
-	if !bytes.Equal(instBefore, mustRead(t, filepath.Join(set.DataDir, "instance.json"))) {
-		t.Fatal("instance.json changed")
+	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
+		t.Fatalf("users dir has %d entries after the instance.json failure", len(ents))
 	}
 	// 3) no room for the source "legacy": refused before anything is written
 	set2 := testSettings("https://idp.example.com")
@@ -527,7 +495,7 @@ func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	full := mustRead(t, filepath.Join(set2.DataDir, "instance.json"))
-	if _, err := MigrateV1(&set2, src, false, nop); err == nil || !strings.Contains(err.Error(), "too many status sources") {
+	if _, err := MigrateV1(&set2, src, nop); err == nil || !strings.Contains(err.Error(), "too many status sources") {
 		t.Fatalf("migration past the source cap: %v", err)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(set2.DataDir, "users")); len(ents) != 0 {
@@ -751,7 +719,7 @@ func TestIconWriteFailureLeavesNoTemp(t *testing.T) {
 	if ents, _ := os.ReadDir(d.path); len(ents) != 0 {
 		t.Fatalf("leftover files: %v", ents)
 	}
-	if err := d.Write("a-12345678.png", tinyPNG(3, 3)); err != nil || !d.Has("a-12345678.png") {
+	if err := d.Write("a-12345678.png", tinyPNG(3, 3)); err != nil || !mustHas(t, d, "a-12345678.png") {
 		t.Fatalf("write: %v", err)
 	}
 }

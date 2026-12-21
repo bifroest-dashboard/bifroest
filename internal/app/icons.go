@@ -354,24 +354,37 @@ func (d *IconDir) Read(name string) ([]byte, error) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > maxIconBytes {
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > maxIconBytes { // not an icon we serve: treated as missing
 		return nil, os.ErrNotExist
 	}
 	return io.ReadAll(io.LimitReader(f, maxIconBytes))
 }
 
-// Has reports whether a valid icon with that name exists.
-func (d *IconDir) Has(name string) bool {
+// Has reports whether a valid icon with that name exists. Only a missing file (or directory) means false;
+// any other error is returned, so callers never take an unreadable icon for an absent one.
+func (d *IconDir) Has(name string) (bool, error) {
 	if !iconRe.MatchString(name) {
-		return false
+		return false, nil
 	}
 	r, err := d.root()
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer r.Close()
 	st, err := r.Lstat(name)
-	return err == nil && st.Mode().IsRegular()
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.Mode().IsRegular(), nil
 }
 
 func (d *IconDir) Write(name string, data []byte) error {
@@ -385,6 +398,8 @@ func (d *IconDir) Write(name string, data []byte) error {
 	defer r.Close()
 	if _, err := r.Lstat(name); err == nil {
 		return nil // content-addressed: same name, same bytes
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return notCommitted(name, err)
 	}
 	tmp := "." + name + ".tmp-" + randToken(6)
 	f, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)

@@ -6,8 +6,9 @@ package app
 //
 // Sources live in instance.json (status_sources, managed in the admin UI) and optionally in bifroest.yaml
 // (status_sources:, read-only "locked" sources). Secrets (API keys, auth values) never live in either file
-// next to the config: UI-managed ones are sealed in instance-secrets.json, locked ones come from
-// secret_file/secret_env.
+// in plain text: a UI-managed source carries its secret sealed (AES-GCM, bound to the source id) in its own
+// instance.json entry (secret_sealed, never sent to clients), so one atomic write covers definition and
+// secret; locked ones come from secret_file/secret_env.
 //
 // Visibility is deny by default and evaluated on the server for every request:
 //   - admins see every source and monitor;
@@ -50,11 +51,15 @@ const (
 	// maxSourceBytes caps one source as stored in instance.json (indented as there), so 50 sources plus a
 	// template and the published themes always fit into maxInstanceSize.
 	maxSourceBytes = 128 << 10
+	// maxSealedLen bounds secret_sealed (a sealed maxSecretLen secret is about 5.5 KiB). It is not part of
+	// maxSourceBytes, so setting a secret never pushes a valid source over the cap.
+	maxSealedLen = 8 << 10
 )
 
 var (
 	sourceTypes  = []string{srcKumaPage, srcKumaMetrics, srcGatus, srcHTTP}
 	headerNameRe = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_|~-]{1,64}$`)
+	sealedRe     = regexp.MustCompile(`^[A-Za-z0-9_-]*$`) // b64 (RawURLEncoding) of a sealed secret, or empty
 )
 
 // RuleMatch: all non-empty fields must match exactly (at least one is required).
@@ -85,6 +90,10 @@ type SourceConfig struct {
 	PublicURL  string       `json:"public_url,omitempty" yaml:"public_url"` // link shown to users
 	VisibleTo  []string     `json:"visible_to" yaml:"visible_to"`
 	Rules      []Rule       `json:"rules,omitempty" yaml:"rules"`
+	// SecretSealed is the source's secret sealed with the instance-secrets key (AAD source/<id>). Stored only in
+	// instance.json; it is stripped before a config reaches a poller, an API response or a log line, and never
+	// taken from a request or from bifroest.yaml.
+	SecretSealed string `json:"secret_sealed,omitempty" yaml:"-"`
 }
 
 func (c SourceConfig) interval() time.Duration {
@@ -239,8 +248,13 @@ func (c *SourceConfig) Validate() error {
 			return fmt.Errorf("rule %d visible_to: %v", i+1, err)
 		}
 	}
+	if len(c.SecretSealed) > maxSealedLen || !sealedRe.MatchString(c.SecretSealed) {
+		return errors.New("invalid secret_sealed")
+	}
 	// the size check comes last: a source failing only this one is otherwise valid (see validSourceList)
-	if b, err := json.MarshalIndent(c, "    ", "  "); err != nil || len(b) > maxSourceBytes {
+	bare := *c
+	bare.SecretSealed = ""
+	if b, err := json.MarshalIndent(bare, "    ", "  "); err != nil || len(b) > maxSourceBytes {
 		return fmt.Errorf("%w (max %d KiB)", errSourceTooLarge, maxSourceBytes>>10)
 	}
 	return nil

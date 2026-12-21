@@ -38,7 +38,7 @@ See [Architecture and security](architecture-security.md) for the overall threat
 |---|---|---|
 | Where | **Administration** (top bar, admins only) → **Status sources** → **+ Source** | `status_sources:` list |
 | Stored in | `instance.json` in the data directory | the YAML file |
-| Secret | entered in the dialog, sealed in `instance-secrets.json` | `secret_file` or `secret_env` |
+| Secret | entered in the dialog, sealed in the source's `instance.json` entry | `secret_file` or `secret_env` |
 | Changes | apply immediately, without a restart | read at startup only, so a restart is needed |
 | In the UI | editable, can be enabled, disabled, reordered and deleted | marked **bifroest.yaml**: listed and testable, but read-only |
 
@@ -227,9 +227,11 @@ leaving the field empty keeps it. Tick **remove stored secret** to delete it. Th
 one. Secrets may be up to 4096 bytes, must not contain control characters, and must not have leading or
 trailing spaces.
 
-**At rest:** UI-entered secrets are stored in `instance-secrets.json` (mode 0600). Each value is encrypted with
-AES-256-GCM using a key derived from the session key and bound to the source id. Deleting a source deletes its
-secret. If the session key changes, stored secrets can no longer be decrypted. Bifröst logs this, and an admin
+**At rest:** a UI-entered secret is stored in its source's entry in `instance.json` (mode 0600), field
+`secret_sealed`. It is encrypted with AES-256-GCM using a key derived from the session key and bound to the
+source id. Definition and secret are written together in one atomic step, so they always match, and deleting
+a source deletes its secret. Release 0.1.0 kept the secrets in a separate `instance-secrets.json`; the first
+start of 0.1.1 moves them into `instance.json` and deletes that file. If the session key changes, stored secrets can no longer be decrypted. Bifröst logs this, and an admin
 must enter the secrets again.
 
 **YAML:** a secret never goes into `bifroest.yaml` itself, and there is no `secret` key. Use one of:

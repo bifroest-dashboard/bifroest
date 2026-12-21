@@ -180,7 +180,7 @@ The container's entrypoint is `/bifroest`, so these arguments go directly after 
 | `bifroest -check-config` | Validate the configuration, print `configuration ok`, then exit. Exits with status 2 on error. |
 | `bifroest -version` | Print the version and Go runtime version. |
 | `bifroest -health` | Request `GET /healthz` on the listen address (`server.listen` from the same configuration file, overridden by `BIFROEST_LISTEN`, default `:8080`; a wildcard or empty host is probed on `127.0.0.1`). Exits 0 if healthy, 1 otherwise. This is used by the image's `HEALTHCHECK`. |
-| `bifroest migrate-v1 -from <dir> [-force]` | Import a v1 single-user data directory. See [Upgrading from v1](upgrading-from-v1.md). |
+| `bifroest migrate-v1 -from <dir>` | Import a v1 single-user data directory. See [Upgrading from v1](upgrading-from-v1.md). |
 
 > [!NOTE]
 > `-health` reads only `server.listen` (and `BIFROEST_LISTEN`) from the configuration, so it works even
@@ -204,8 +204,7 @@ mkdir -p data && sudo chown 10001:10001 data && chmod 700 data
 ├── bifroest.yaml              optional configuration (only read)
 ├── secrets/
 │   └── session_key            random key, created on first start
-├── instance.json              template, UI-managed status sources, published themes, default theme
-├── instance-secrets.json      UI-entered status source secrets, encrypted with the session key
+├── instance.json              template, UI-managed status sources (with their encrypted secrets), themes
 ├── template/
 │   └── icons-<gen>/           icons of the admin's dashboard template (one generation, named in instance.json)
 ├── cache/
@@ -225,7 +224,8 @@ mkdir -p data && sudo chown 10001:10001 data && chmod 700 data
 - `<uid>` is derived from the issuer (without a trailing `/`) and the user's `sub` claim: the first 32 hex
   characters of `sha256(issuer + "\0" + sub)`. It never depends on the username. Changing `oidc.issuer` therefore gives
   every user a new, empty dashboard.
-- `secrets/session_key` encrypts the session cookies and `instance-secrets.json`. If you lose or replace it,
+- `secrets/session_key` encrypts the session cookies and the status source secrets in `instance.json`. If
+  you lose or replace it,
   everyone is logged out and the UI-entered source secrets must be entered again. Back up the whole
   directory.
 - Manual edits of a loaded user's `links.json` are picked up within about 5 seconds. Invalid edits are

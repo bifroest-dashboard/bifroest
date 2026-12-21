@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -54,14 +53,18 @@ func (a *App) isLocked(id string) bool {
 	return false
 }
 
-func (a *App) sourceSecret(id string) string {
-	if a.isLocked(id) {
-		return a.set.SourceSecrets[id]
+// sourceSecret returns the secret of c (locked: from bifroest.yaml; else opened from c.SecretSealed). An
+// unreadable sealed secret counts as none (logged by applySources).
+func (a *App) sourceSecret(c SourceConfig) string {
+	if a.isLocked(c.ID) {
+		return a.set.SourceSecrets[c.ID]
 	}
-	return a.secrets.Get(id)
+	v, _ := openSecret(a.secS, c)
+	return v
 }
 
-// applySources hot-applies the current configuration to the pollers.
+// applySources hot-applies the current configuration to the pollers. Pollers get the opened secret
+// separately and a config without secret_sealed, so the sealed form never leaves instance.json.
 func (a *App) applySources() {
 	var list []ConfiguredSource
 	for _, c := range a.sourceConfigs() {
@@ -69,7 +72,15 @@ func (a *App) applySources() {
 		if !locked && a.inst.Oversized(c.ID) {
 			c.Enabled = false // stored before the size cap: kept, never polled (see LoadInstance)
 		}
-		list = append(list, ConfiguredSource{Cfg: c, Locked: locked, Secret: a.sourceSecret(c.ID)})
+		secret := a.set.SourceSecrets[c.ID]
+		if !locked {
+			var err error
+			if secret, err = openSecret(a.secS, c); err != nil {
+				a.logf("status: source %q: %v; please set its secret again", c.ID, err)
+			}
+		}
+		c.SecretSealed = ""
+		list = append(list, ConfiguredSource{Cfg: c, Locked: locked, Secret: secret})
 	}
 	for _, c := range a.inst.Get().StatusSources {
 		if a.isLocked(c.ID) {
@@ -96,7 +107,12 @@ func (a *App) sourceViews(r *http.Request) []sourceView {
 		if c.VisibleTo == nil {
 			c.VisibleTo = []string{}
 		}
-		v := sourceView{SourceConfig: c, Locked: locked, SecretSet: a.sourceSecret(c.ID) != "", Health: p.health(now)}
+		secretSet := a.set.SourceSecrets[c.ID] != ""
+		if !locked {
+			secretSet = a.storedSecretSet(c.ID)
+		}
+		c.SecretSealed = "" // pollers never hold it; stripped again so no view can ever carry it
+		v := sourceView{SourceConfig: c, Locked: locked, SecretSet: secretSet, Health: p.health(now)}
 		if !locked && a.inst.Oversized(c.ID) {
 			v.Invalid = a.msg(r, "srv.source_oversized", "max", strconv.Itoa(maxSourceBytes>>10))
 			v.Health.State, v.Health.Error = "disabled", v.Invalid
@@ -126,6 +142,7 @@ func (a *App) readSourceInput(w http.ResponseWriter, r *http.Request) (*sourceIn
 		return nil, false
 	}
 	in.normalize()
+	in.SecretSealed = "" // only ever set by the server (from in.Secret)
 	if err := in.SourceConfig.Validate(); err != nil {
 		jsonErr(w, 422, a.msg(r, msgSourceInvalid, "msg", err.Error()))
 		return nil, false
@@ -148,59 +165,25 @@ func secretChange(in *sourceInput) (string, bool) {
 	return "", false
 }
 
-// testHookSecretWrite: tests simulate a failing instance-secrets.json write.
-var testHookSecretWrite func() error
-
-func (a *App) setSecret(id, v string) error {
-	if testHookSecretWrite != nil {
-		if err := testHookSecretWrite(); err != nil {
-			return err
-		}
-	}
-	return a.secrets.Set(id, v)
-}
-
-// changeSource applies a source definition change together with its secret as one step (caller holds srcMu):
-// the secret is written first, then instance.json; if the second write was not committed the previous secret
-// is put back. Both writes follow the commit model (commit.go): a write that is visible counts as done even if
-// its directory sync failed, so a committed definition is never paired with a rolled-back secret. A crash
-// between the two writes leaves either an orphan secret (removed at the next start) or a source without its
-// secret (shown as secret_set false). The pollers are re-applied after both succeeded, and also after a failed
-// rollback, so they always run what is stored.
-func (a *App) changeSource(id string, secret string, setSecret bool, update func(*InstanceData) error) error {
-	prev := a.secrets.Get(id)
-	if setSecret && secret != prev {
-		if err := a.setSecret(id, secret); err != nil {
-			return fmt.Errorf("secret: %w", err)
-		}
-	}
-	if err := a.inst.Update(update); err != nil {
-		if setSecret && secret != prev {
-			if rerr := a.setSecret(id, prev); rerr != nil {
-				a.logf("admin: source %q: instance.json not saved (%v) and restoring the previous secret failed: %v", id, err, rerr)
-				a.applySources()
-				return fmt.Errorf("%v; restoring the previous secret failed: %w", err, rerr) // always a 500
-			}
-		}
-		return err
-	}
-	a.applySources()
-	return nil
-}
-
-// pruneOrphanSecrets removes stored secrets whose source is gone (interrupted create/delete); startup only.
-func (a *App) pruneOrphanSecrets() {
-	known := map[string]bool{}
+// storedSecretSet reports whether the UI-managed source id has a readable secret.
+func (a *App) storedSecretSet(id string) bool {
 	for _, c := range a.inst.Get().StatusSources {
-		known[c.ID] = true
+		if c.ID == id {
+			return a.sourceSecret(c) != ""
+		}
 	}
-	gone, err := a.secrets.PruneExcept(known)
-	if len(gone) > 0 {
-		a.logf("status: removing %d stored secret(s) of unknown sources %q", len(gone), gone)
+	return false
+}
+
+// sealedFor returns the secret_sealed value a create/update stores: the new secret sealed, "" to clear it, or
+// keep (the stored value) when the request does not change the secret. Definition and secret are then written
+// together by one instance.json update (caller holds srcMu), so they can never come from different requests.
+func (a *App) sealedFor(id string, in *sourceInput, keep string) (string, error) {
+	secret, change := secretChange(in)
+	if !change {
+		return keep, nil
 	}
-	if err != nil {
-		a.logf("status: removing secrets of unknown sources failed (they stay unused): %v", err)
-	}
+	return sealSecret(a.secS, id, secret)
 }
 
 // instErr answers a failed instance.json update: too large 413, invalid 422 (translated), otherwise 500.
@@ -244,9 +227,13 @@ func (a *App) handleAdminSourceCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	secret, _ := secretChange(in)
-	// a new source starts without a leftover secret of an earlier source with the same id
-	err := a.changeSource(in.ID, secret, true, func(d *InstanceData) error {
+	sealed, err := a.sealedFor(in.ID, in, "")
+	if err != nil {
+		a.instErr(w, r, "source create", err)
+		return
+	}
+	in.SecretSealed = sealed
+	err = a.inst.Update(func(d *InstanceData) error {
 		for _, c := range d.StatusSources {
 			if c.ID == in.ID {
 				return errExists
@@ -269,6 +256,7 @@ func (a *App) handleAdminSourceCreate(w http.ResponseWriter, r *http.Request) {
 		a.instErr(w, r, "source create", err)
 		return
 	}
+	a.applySources()
 	a.audit(r, "source-create", in.ID)
 	writeJSON(w, http.StatusCreated, a.viewOf(r, in.ID))
 }
@@ -297,11 +285,16 @@ func (a *App) handleAdminSourceUpdate(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 404, msgSourceUnknown)
 		return
 	}
-	secret, set := secretChange(in)
-	err := a.changeSource(id, secret, set, func(d *InstanceData) error {
+	err := a.inst.Update(func(d *InstanceData) error {
 		for i, c := range d.StatusSources {
 			if c.ID == id {
-				d.StatusSources[i] = in.SourceConfig
+				next := in.SourceConfig
+				sealed, err := a.sealedFor(id, in, c.SecretSealed)
+				if err != nil {
+					return err
+				}
+				next.SecretSealed = sealed
+				d.StatusSources[i] = next
 				return nil
 			}
 		}
@@ -315,6 +308,7 @@ func (a *App) handleAdminSourceUpdate(w http.ResponseWriter, r *http.Request) {
 		a.instErr(w, r, "source update", err)
 		return
 	}
+	a.applySources()
 	a.audit(r, "source-update", id)
 	writeJSON(w, 200, a.viewOf(r, id))
 }
@@ -335,9 +329,8 @@ func (a *App) handleAdminSourceDelete(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 404, msgSourceUnknown)
 		return
 	}
-	// the secret goes first: if removing it fails, nothing changed; if the definition cannot be removed
-	// afterwards, the secret is restored
-	err := a.changeSource(id, "", true, func(d *InstanceData) error {
+	// the secret lives in the definition: one write removes both
+	err := a.inst.Update(func(d *InstanceData) error {
 		out := make([]SourceConfig, 0, len(d.StatusSources))
 		for _, c := range d.StatusSources {
 			if c.ID != id {
@@ -358,6 +351,7 @@ func (a *App) handleAdminSourceDelete(w http.ResponseWriter, r *http.Request) {
 		a.instErr(w, r, "source delete", err)
 		return
 	}
+	a.applySources()
 	a.audit(r, "source-delete", id)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

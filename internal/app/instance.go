@@ -52,6 +52,9 @@ type InstanceData struct {
 	// Themes published by admins (visible to all users) and the admin's default theme ("" = ui.default_theme).
 	Themes       []Theme `json:"themes,omitempty"`
 	DefaultTheme string  `json:"default_theme,omitempty"`
+	// SecretsFolded: the 0.1.0 instance-secrets.json was moved into the sources' secret_sealed (see
+	// foldLegacySecrets); a leftover copy of that file is never read again.
+	SecretsFolded bool `json:"secrets_folded,omitempty"`
 }
 
 type Instance struct {
@@ -261,12 +264,16 @@ func (i *Instance) Oversized(id string) bool {
 	return i.oversized[id]
 }
 
-// Update applies fn to a copy and writes instance.json atomically (0600).
+// Update applies fn to a copy and writes instance.json atomically (0600). A committed but not durable write
+// counts as success (logged, commit.go).
 func (i *Instance) Update(fn func(*InstanceData) error) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	return i.updateLocked(fn)
+	return acceptCommitted(i.updateLocked(fn), i.logf)
 }
+
+// committed reports whether err (from updateLocked) left the new instance.json visible.
+func committed(err error) bool { return err == nil || errors.Is(err, errCommittedNotDurable) }
 
 func (i *Instance) updateLocked(fn func(*InstanceData) error) error {
 	d := i.Get()
@@ -291,15 +298,17 @@ func (i *Instance) updateLocked(fn func(*InstanceData) error) error {
 			return notCommitted(i.path(), err)
 		}
 	}
-	// not committed: disk and memory keep the previous state. Committed (also if not durable): memory
-	// follows the disk, the caller sees success.
-	if err := acceptCommitted(atomicWrite(i.path(), b, 0o600), i.logf); err != nil {
+	// not committed: disk and memory keep the previous state. Committed (also if not durable): memory follows
+	// the disk; the error still tells the caller whether the commit is durable (errCommittedNotDurable), so
+	// nothing the previous state referenced is removed before it is.
+	err = atomicWrite(i.path(), b, 0o600)
+	if !committed(err) {
 		return err
 	}
 	i.rmu.Lock()
 	i.data, i.oversized = nd, oversized
 	i.rmu.Unlock()
-	return nil
+	return err
 }
 
 // CopyTemplate copies the template icons into dst and returns the template dashboard (nil = no template).
@@ -334,9 +343,9 @@ func (i *Instance) SetTemplate(c *Config, src *IconDir, by string, now time.Time
 	if err := os.Mkdir(stage, 0o700); err != nil {
 		return err
 	}
-	committed := false
+	done := false
 	defer func() {
-		if !committed {
+		if !done {
 			os.RemoveAll(stage)
 		}
 	}()
@@ -357,19 +366,54 @@ func (i *Instance) SetTemplate(c *Config, src *IconDir, by string, now time.Time
 	links := make([]Link, len(c.Links))
 	copy(links, c.Links)
 	for k := range links { // never hand new users references to icons that could not be copied
-		if links[k].Icon != nil && !stageDir.Has(*links[k].Icon) {
+		if links[k].Icon == nil {
+			continue
+		}
+		if ok, err := stageDir.Has(*links[k].Icon); err != nil {
+			return err
+		} else if !ok {
 			links[k].Icon = nil
 		}
 	}
 	t.Categories, t.Links, t.Updated, t.By = append([]Category{}, c.Categories...), links, now.UTC().Truncate(time.Second), by
-	// updateLocked fails only if instance.json was not replaced; once it names the new generation (durable or
-	// not) the generation must stay
-	if err := i.updateLocked(func(d *InstanceData) error { d.Template = t; return nil }); err != nil {
+	// once instance.json names the new generation (durable or not) the generation must stay; the old ones go
+	// only when that commit is durable (after a power loss the old instance.json could otherwise come back
+	// naming a removed generation). Otherwise they stay until the next start (PruneTemplateDirs).
+	err := i.updateLocked(func(d *InstanceData) error { d.Template = t; return nil })
+	if !committed(err) {
 		return err
 	}
-	committed = true
+	done = true
+	if err != nil {
+		acceptCommitted(err, i.logf)
+		i.logf("template: old icon directories are kept until the next start")
+		return nil
+	}
 	i.pruneTemplateDirs(stage)
 	return nil
+}
+
+// PruneTemplateDirs removes template icon directories the current instance.json does not name (left behind
+// by a template change whose commit was not known to be durable, or by a crash). It first makes the current
+// instance.json durable; if that fails nothing is removed. Startup only.
+func (i *Instance) PruneTemplateDirs() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if _, err := os.Lstat(filepath.Join(i.dir, "template")); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			i.logf("template: %v", err)
+		}
+		return
+	}
+	if err := syncDir(i.dir); err != nil {
+		i.logf("template: not removing old icon directories, syncing the data dir failed: %v", err)
+		return
+	}
+	keep := ""
+	if t := i.Get().Template; t != nil {
+		keep = templateIconPath(i.dir, t)
+	}
+	i.pruneTemplateDirs(keep)
 }
 
 // pruneTemplateDirs removes every icon directory under template/ except keep (old generations, leftovers).
@@ -393,10 +437,14 @@ func (i *Instance) pruneTemplateDirs(keep string) {
 func (i *Instance) ClearTemplate() error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if err := i.updateLocked(func(d *InstanceData) error { d.Template = nil; return nil }); err != nil {
+	err := i.updateLocked(func(d *InstanceData) error { d.Template = nil; return nil })
+	if !committed(err) {
 		return err
 	}
-	// committed: leftovers are harmless (pruned by the next SetTemplate), so a failing removal is only logged
+	if err != nil { // visible but not durable: the icons stay until the next start (PruneTemplateDirs)
+		return acceptCommitted(err, i.logf)
+	}
+	// durable: leftovers are harmless (pruned at the next start), so a failing removal is only logged
 	if err := os.RemoveAll(filepath.Join(i.dir, "template")); err != nil {
 		i.logf("template: removing the icon directories failed: %v", err)
 	}

@@ -69,10 +69,10 @@ func loadSettings(logger *log.Logger) *app.Settings {
 func migrateV1(args []string) int {
 	fs := flag.NewFlagSet("migrate-v1", flag.ExitOnError)
 	from := fs.String("from", "", "v1 data dir to read (never modified; use a copy of it)")
-	force := fs.Bool("force", false, "replace an existing target user (the old one is moved to the trash)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: bifroest migrate-v1 -from <v1 data dir> [-force]")
+		fmt.Fprintln(fs.Output(), "usage: bifroest migrate-v1 -from <v1 data dir>")
 		fmt.Fprintln(fs.Output(), "Uses the normal configuration (issuer, data_dir); the user id is derived from issuer + owner sub.")
+		fmt.Fprintln(fs.Output(), "Run it while Bifröst is stopped. An existing target user is never replaced: delete it first.")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -82,7 +82,7 @@ func migrateV1(args []string) int {
 		return 2
 	}
 	set := loadSettings(logger)
-	res, err := app.MigrateV1(set, *from, *force, logger.Printf)
+	res, err := app.MigrateV1(set, *from, logger.Printf)
 	if err != nil {
 		logger.Printf("migrate-v1 failed: %v", err)
 		return 1

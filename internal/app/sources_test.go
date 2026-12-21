@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -373,20 +374,21 @@ func TestAdminSourcesAPI(t *testing.T) {
 	if b := e.do("GET", "/api/status", nil, nil, bob).Body.String(); strings.Contains(b, "secret set") || strings.Contains(b, "error") {
 		t.Fatalf("error text leaked to user: %s", b)
 	}
-	// secrets on disk: sealed, 0600, never in instance.json or the log
+	// secrets on disk: sealed inside the source's instance.json entry (0600), never in plain text
 	e.do("PUT", "/api/admin/sources/gat", strings.NewReader(body), mutHdr(ta), alice)
-	sp := filepath.Join(e.dir, "instance-secrets.json")
+	sp := filepath.Join(e.dir, "instance.json")
 	st, err := os.Stat(sp)
 	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("secrets file %v %v", st, err)
+		t.Fatalf("instance.json %v %v", st, err)
 	}
-	for _, f := range []string{sp, filepath.Join(e.dir, "instance.json")} {
-		if strings.Contains(string(mustRead(t, f)), secret) {
-			t.Fatalf("plaintext secret in %s", f)
-		}
+	if b := string(mustRead(t, sp)); strings.Contains(b, secret) || !strings.Contains(b, `"secret_sealed"`) {
+		t.Fatal("secret not sealed in instance.json")
 	}
-	reloaded, err := LoadSecretStore(e.dir, e.app.secrets.seal, func(string, ...any) {})
-	if err != nil || reloaded.Get("gat") != secret {
+	if _, err := os.Stat(filepath.Join(e.dir, legacySecretsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("legacy secrets file written")
+	}
+	reloaded, err := LoadInstance(e.dir, nil)
+	if err != nil || e.app.sourceSecret(reloaded.Get().StatusSources[0]) != secret {
 		t.Fatal("secret does not survive a restart")
 	}
 	// second source + order
@@ -410,7 +412,7 @@ func TestAdminSourcesAPI(t *testing.T) {
 	if w := e.do("DELETE", "/api/admin/sources/gat", strings.NewReader("{}"), mutHdr(ta), alice); w.Code != 404 {
 		t.Fatalf("delete again -> %d", w.Code)
 	}
-	if e.app.secrets.Has("gat") || e.app.sources.get("gat") != nil {
+	if strings.Contains(string(mustRead(t, sp)), `"gat"`) || e.app.sources.get("gat") != nil {
 		t.Fatal("deleted source left secret or poller")
 	}
 	if l := e.log.String(); strings.Contains(l, secret) || !strings.Contains(l, "admin: source-create target=gat") || !strings.Contains(l, "admin: source-delete target=gat") {
