@@ -1,0 +1,84 @@
+name: Bug report
+description: Something does not work as documented.
+title: "Bug: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues do not belong here** – use [private vulnerability reporting](https://github.com/bifroest-dashboard/bifroest/security/advisories/new).
+        Remove all secrets (client secrets, API keys, cookies, tokens) and personal data before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Bifröst version
+      description: "Output of `bifroest -version` (in the container: `docker exec <container> /bifroest -version`)."
+      placeholder: v0.1.0 go1.27.5
+    validations:
+      required: true
+  - type: input
+    id: digest
+    attributes:
+      label: Image digest
+      description: "`docker inspect --format '{{index .RepoDigests 0}}' ghcr.io/bifroest-dashboard/bifroest:<tag>`, or \"built from source\"."
+      placeholder: ghcr.io/bifroest-dashboard/bifroest@sha256:...
+    validations:
+      required: true
+  - type: input
+    id: idp
+    attributes:
+      label: Identity provider and version
+      placeholder: Authentik 2026.x / Nextcloud 32 + oidc app 1.x / Keycloak 26.x
+    validations:
+      required: true
+  - type: input
+    id: proxy
+    attributes:
+      label: Reverse proxy and version
+      placeholder: Caddy 2.x / nginx 1.x / Traefik 3.x
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration excerpt (secrets removed)
+      description: Relevant parts of bifroest.yaml and BIFROEST_* environment variables.
+      render: yaml
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Log in as a member of bifroest_user
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log lines. No tokens, cookies, client secrets or personal data.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I am using the latest release.
+          required: true
+        - label: I removed all secrets and personal data from this report.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

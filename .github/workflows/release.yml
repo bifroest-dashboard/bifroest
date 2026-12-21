@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Release: multi-arch image to GHCR with SBOM + provenance, keyless cosign signature,
+# GitHub build attestation and a GitHub release carrying the CHANGELOG section and image digests.
+# Triggered by a vX.Y.Z tag on main, or manually (from main) to rebuild an existing tag.
+#
+# Tags: vX.Y.Z is immutable and only ever pushed once (by the tag push). A manual rebuild publishes the new
+# image as vX.Y.Z-rebuild.<run number> and never touches vX.Y.Z. X.Y and latest are moved last, and only if
+# the release is still the highest one at that moment (re-checked against the remote tags).
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build, e.g. v0.1.0"
+        required: true
+        type: string
+
+permissions: {}
+
+# one release at a time (all tags): two runs can never interleave their moves of X.Y and latest
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/bifroest-dashboard/bifroest
+  # Keyless signing identity of this workflow (tag push or manual rebuild from main).
+  SIGNER_IDENTITY_REGEXP: '^https://github\.com/bifroest-dashboard/bifroest/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$'
+  SIGNER_ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  release:
+    name: Build, sign and publish
+    if: >-
+      github.repository == 'bifroest-dashboard/bifroest' &&
+      (github.event_name == 'push' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write      # create the GitHub release
+      packages: write      # push to ghcr.io
+      id-token: write      # keyless cosign signature + attestation
+      attestations: write  # actions/attest-build-provenance
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="$REF_NAME"
+          if [ "$EVENT" = "workflow_dispatch" ]; then tag="$INPUT_TAG"; fi
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::not a release tag (expected vX.Y.Z)"
+            exit 1
+          fi
+          image_tag="$tag"
+          if [ "$EVENT" = "workflow_dispatch" ]; then image_tag="${tag}-rebuild.${GITHUB_RUN_NUMBER}"; fi
+          {
+            echo "tag=$tag"
+            echo "image_tag=$image_tag"
+            echo "version=${tag#v}"
+            echo "minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Release facts
+        id: facts
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          MINOR: ${{ steps.tag.outputs.minor }}
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG does not point to a commit on main"
+            exit 1
+          fi
+          {
+            echo "revision=$(git rev-parse HEAD)"
+            echo "created=$(git log -1 --format=%cI)"
+            echo "epoch=$(git log -1 --format=%ct)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Extract CHANGELOG section
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/changelog.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/changelog.md"; then
+            echo "::error::CHANGELOG.md has no section for [$VERSION]"
+            exit 1
+          fi
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to overwrite an immutable tag
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${IMAGE_TAG}" > /dev/null 2>&1; then
+            echo "::error::${IMAGE}:${IMAGE_TAG} already exists; release tags are never overwritten (use a manual rebuild)"
+            exit 1
+          fi
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          # only the immutable tag here; X.Y and latest are moved at the end (see "Move shared tags")
+          tags: |
+            type=raw,value=${{ steps.tag.outputs.image_tag }}
+          labels: |
+            org.opencontainers.image.title=Bifröst
+            org.opencontainers.image.description=Small self-hosted start page: OIDC login, per-user dashboards, service status
+            org.opencontainers.image.source=https://github.com/bifroest-dashboard/bifroest
+            org.opencontainers.image.url=https://github.com/bifroest-dashboard/bifroest
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+            org.opencontainers.image.revision=${{ steps.facts.outputs.revision }}
+            org.opencontainers.image.created=${{ steps.facts.outputs.created }}
+
+      - name: Build and push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.facts.outputs.epoch }}
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          build-args: |
+            VERSION=${{ steps.tag.outputs.tag }}
+            REVISION=${{ steps.facts.outputs.revision }}
+          sbom: true
+          provenance: mode=max
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Verify signature
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign verify "${IMAGE}@${DIGEST}" \
+            --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$SIGNER_ISSUER" > /dev/null
+
+      - name: Move shared tags (X.Y, latest) if still the highest release
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          MINOR: ${{ steps.tag.outputs.minor }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          # re-read the release tags from the remote right now: a newer release pushed meanwhile wins
+          releases="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | awk '{ sub("refs/tags/", "", $2); print $2 }' |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)"
+          highest="$(printf '%s\n' "$releases" | tail -n1)"
+          highest_minor="$(printf '%s\n' "$releases" | { grep -E "^v${MINOR%%.*}\.${MINOR#*.}\." || true; } | tail -n1)"
+          if [ "$highest_minor" = "$TAG" ]; then
+            docker buildx imagetools create --tag "${IMAGE}:${MINOR}" "${IMAGE}@${DIGEST}"
+          else
+            echo "${TAG} is not the highest ${MINOR}.x release (${highest_minor}); ${MINOR} not moved"
+          fi
+          if [ "$highest" = "$TAG" ]; then
+            docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
+          else
+            echo "${TAG} is not the highest release (${highest}); latest not moved"
+          fi
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          out="$RUNNER_TEMP/assets"
+          mkdir -p "$out"
+          {
+            echo "${IMAGE}@${DIGEST}  index"
+            docker buildx imagetools inspect --raw "${IMAGE}@${DIGEST}" |
+              jq -r --arg img "$IMAGE" '.manifests[]
+                | select(.platform.os != "unknown")
+                | "\($img)@\(.digest)  \(.platform.os)/\(.platform.architecture)"'
+          } > "$out/image-digests.txt"
+          (cd "$out" && sha256sum image-digests.txt > SHA256SUMS)
+
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            cat "$RUNNER_TEMP/changelog.md"
+            echo
+            echo "## Container image"
+            echo
+            if [ "$IMAGE_TAG" != "$TAG" ]; then
+              echo "Rebuild of ${TAG} (same source, refreshed base image and toolchain). The original"
+              echo "\`${IMAGE}:${TAG}\` is unchanged; the rebuild is published as \`${IMAGE_TAG}\`."
+              echo
+            fi
+            echo '```'
+            echo "${IMAGE}:${IMAGE_TAG}"
+            echo "${IMAGE}@${DIGEST}"
+            echo '```'
+            echo
+            echo "Platform digests: see \`image-digests.txt\`. Verify before deploying:"
+            echo
+            echo '```sh'
+            echo "cosign verify ${IMAGE}@${DIGEST} \\"
+            echo "  --certificate-identity-regexp '${SIGNER_IDENTITY_REGEXP}' \\"
+            echo "  --certificate-oidc-issuer ${SIGNER_ISSUER}"
+            echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GH_REPO}"
+            echo '```'
+          } > "$notes"
+
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$notes"
+            gh release upload "$TAG" "$out/image-digests.txt" "$out/SHA256SUMS" --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$notes" \
+              "$out/image-digests.txt" "$out/SHA256SUMS"
+          fi

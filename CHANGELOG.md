@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to this project are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-21
+
+First public release: a multi-user rewrite of the original single-user start page.
+
+### Added
+
+- **Configuration file** `bifroest.yaml` (strict: unknown keys are errors) with `BIFROEST_*` environment
+  overrides and `_FILE` secrets; `bifroest -check-config`, `-version`, `-health`.
+- **OpenID Connect login only** (no local accounts): discovery, PKCE S256, ID tokens signed with RS256 or
+  ES256, configurable groups/username/name claims; the CSP `form-action` is derived from the issuer.
+- **Multi-user dashboards**: each user gets an own dashboard keyed by issuer + subject; access via the
+  groups `bifroest_user` and `bifroest_admin` (deny by default, `allow_all_users` opt-in); per-user quotas
+  for links, categories and icon storage.
+- **Administration**: list users, end sessions, export or delete users (moved to a trash, purged after 30
+  days), template dashboard for new users.
+- **Status sources** configured by admins: Uptime Kuma status page, Uptime Kuma `/metrics`, Gatus and
+  built-in HTTP checks; per-source and per-monitor visibility rules by group, filtered server-side; secrets
+  write-only and encrypted at rest; tiles can show the status of a linked monitor.
+- **Themes**: four built-in themes plus per-user custom themes (validated colour data rendered to
+  `/theme.css`), live preview editor, JSON import/export, admins can publish themes and set the instance
+  default.
+- **English and German UI**, chosen per user or from the browser language.
+- `bifroest migrate-v1` to import a v1 data directory as one user.
+- Container image on `scratch`, non-root (UID 10001), multi-arch (linux/amd64, linux/arm64), signed with
+  cosign, with SBOM and build provenance.
+- **Icon library**: search a dashboard-icons compatible library from the link editor (server-side index,
+  at most 40 matches, previews proxied and cached by the server so the CSP stays `img-src 'self'`); icons are
+  fetched SVG first, then PNG, then WebP. New `icons:` settings `library: on|off` and `library_url` (own
+  mirror; its origin is admin-trusted, everything else keeps the SSRF rules).
+- Status column: clicking "n down" (or the header status pill while something is down) scrolls to the first
+  down monitor and highlights it.
+
+### Security and behaviour notes
+
+- `server.trusted_proxies` defaults to **loopback only** (`127.0.0.0/8`, `::1`). A reverse proxy in a Docker
+  network or on another host must be listed explicitly (e.g. its network's subnet), otherwise its
+  `X-Real-IP` header is ignored. Trusting whole private ranges would let any LAN client spoof its address in
+  logs and rate limits.
+- Users follow the instance default theme until they explicitly pick one; saving other appearance settings
+  never pins the current default.
+- `bifroest -health` probes the port from `server.listen` (config file and `BIFROEST_LISTEN`); the image no
+  longer sets `BIFROEST_LISTEN`/`BIFROEST_DATA_DIR`, so the file's values take effect.
+- `migrate-v1 -force` is atomic: the new user is built completely before the existing one goes to the trash.
+- Dashboard limit and validation errors are translated like all other server messages.
+- Sessions carry the user's profile incarnation (random per created profile) and a hash of `oidc.issuer` +
+  `oidc.client_id`: a deleted and re-created user never revives an old cookie, and changing the issuer or
+  client ends all sessions. Logout clears the cookie in that browser only; admins end all sessions of a
+  user in the admin UI.
+- OIDC checks are exact: `oidc.issuer` must equal the discovery document's `issuer` character for character
+  (only the discovery URL is built without a trailing `/`; user ids stay unchanged), as must the token's and
+  the callback's `iss`; userinfo `sub` must equal the token's `sub` exactly; `iat` is required; `sub` is
+  limited to 255 printable ASCII characters (no spaces). A JWKS older than 24 hours is never used, also not while a
+  refetch fails.
+- Groups: relevance for the session is decided over the full list (at most 2000 groups, otherwise the login
+  is refused); the final `Set-Cookie` header is checked against 4000 bytes. The authorization URL keeps
+  query parameters of the IdP's `authorization_endpoint`.
+- `instance.json` is validated with the reader's limits (10 MiB, same structural checks) before every write
+  (`413`/`422` with a translated message); one status source may take at most 128 KiB, so 50 sources always
+  fit. Source definitions and their secrets change together: a failed secret write or removal changes
+  nothing and reports an error.
+- Template icons live in generation directories (`template/icons-<gen>/`) that become active with the
+  `instance.json` write; a failed template update keeps the old template and its icons.
+- `migrate-v1` adds the v1 status page as source `legacy` only after the user is in place (rolled back if
+  that write fails) and respects the 50-source cap.
+- Exports are streamed; `limits.icons_mb` is capped at **45** (was 1024) so every export fits the import limit
+  again. Imports check the dashboard version before writing icons and remove the icons they added if saving
+  fails.
+- `bifroest.yaml` must contain exactly one YAML document.
+- Release images: `vX.Y.Z` is never overwritten; a manual rebuild is published as `vX.Y.Z-rebuild.<n>`.
+  Releases run one at a time and move `X.Y`/`latest` only if they are still the highest release. The
+  vulnerability scan fails when the released image cannot be pulled (it only skips before the first
+  release).
+
+[0.1.0]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.0

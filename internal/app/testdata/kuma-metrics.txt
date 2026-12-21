@@ -1,0 +1,27 @@
+# HELP monitor_cert_days_remaining The number of days remaining until the certificate expires
+# TYPE monitor_cert_days_remaining gauge
+monitor_cert_days_remaining{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null"} 61
+# HELP monitor_uptime_ratio Uptime ratio calculated over sliding window specified by the 'window' label. (0.0 - 1.0)
+# TYPE monitor_uptime_ratio gauge
+monitor_uptime_ratio{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null",window="1d"} 0.9993
+monitor_uptime_ratio{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null",window="30d"} 0.9871
+monitor_uptime_ratio{monitor_id="2",monitor_name="Database \"primary\"",monitor_type="port",monitor_url="https://",monitor_hostname="db.example.internal",monitor_port="5432",window="1d"} 1
+# HELP monitor_response_time_seconds Average response time in seconds calculated over sliding window specified by the 'window' label
+# TYPE monitor_response_time_seconds gauge
+monitor_response_time_seconds{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null",window="1d"} 0.123
+# HELP monitor_response_time Monitor Response Time (ms)
+# TYPE monitor_response_time gauge
+monitor_response_time{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null"} 118
+monitor_response_time{monitor_id="2",monitor_name="Database \"primary\"",monitor_type="port",monitor_url="https://",monitor_hostname="db.example.internal",monitor_port="5432"} 3
+monitor_response_time{monitor_id="3",monitor_name="Mail",monitor_type="keyword",monitor_url="https://mail.example.com",monitor_hostname="null",monitor_port="null"} -1
+monitor_response_time{monitor_id="4",monitor_name="Backup job",monitor_type="push",monitor_url="https://",monitor_hostname="null",monitor_port="null"} -1
+# HELP monitor_status Monitor Status (1 = UP, 0= DOWN, 2= PENDING, 3= MAINTENANCE)
+# TYPE monitor_status gauge
+monitor_status{monitor_id="1",monitor_name="Website",monitor_type="http",monitor_url="https://www.example.com",monitor_hostname="null",monitor_port="null"} 1
+monitor_status{monitor_id="2",monitor_name="Database \"primary\"",monitor_type="port",monitor_url="https://",monitor_hostname="db.example.internal",monitor_port="5432"} 1
+monitor_status{monitor_id="3",monitor_name="Mail",monitor_type="keyword",monitor_url="https://mail.example.com",monitor_hostname="null",monitor_port="null"} 0
+monitor_status{monitor_id="4",monitor_name="Backup job",monitor_type="push",monitor_url="https://",monitor_hostname="null",monitor_port="null"} 2
+monitor_status{monitor_id="5",monitor_name="Router",monitor_type="ping",monitor_url="https://",monitor_hostname="router.example.internal",monitor_port="null"} 3
+# HELP process_cpu_user_seconds_total Total user CPU time spent in seconds.
+# TYPE process_cpu_user_seconds_total counter
+process_cpu_user_seconds_total 12.5

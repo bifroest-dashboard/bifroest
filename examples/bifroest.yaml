@@ -1,0 +1,93 @@
+# Bifröst configuration – mount as /config/bifroest.yaml (or point BIFROEST_CONFIG at it).
+# Unknown or misspelled keys are an error, so typos never pass silently.
+# Every value can also be set by environment variable (shown next to it).
+
+server:
+  # Public https origin users open in the browser. Required. (BIFROEST_PUBLIC_URL)
+  public_url: "https://dash.example.com"
+  # Further host names that may serve the login, e.g. a LAN name. (BIFROEST_EXTRA_HOSTS, comma separated)
+  extra_hosts: []
+  # listen: ":8080"            # (BIFROEST_LISTEN)
+  # data_dir: "/config"        # users/<id>/ dashboards, instance.json, session key (BIFROEST_DATA_DIR)
+  # Reverse proxies whose X-Real-IP header is trusted (only used for logs and rate limits).
+  # Default: loopback only (127.0.0.0/8, ::1). A proxy in another container or host must be listed here,
+  # as narrowly as possible: every address in these ranges can claim any client IP. "none" disables.
+  # (BIFROEST_TRUSTED_PROXIES, comma separated)
+  # Example – the proxy runs in a Docker network (Docker's default pools are inside 172.16.0.0/12;
+  # better use your proxy network's exact subnet, see `docker network inspect <name>`):
+  # trusted_proxies: ["172.16.0.0/12"]
+
+oidc:
+  # Issuer URL of your identity provider (must be https). (BIFROEST_OIDC_ISSUER)
+  #   Authentik:  https://auth.example.com/application/o/<app-slug>/
+  #   Nextcloud:  https://cloud.example.com
+  #   Keycloak:   https://sso.example.com/realms/<realm>
+  issuer: "https://auth.example.com/application/o/bifroest/"
+  client_id: "bifroest"                    # (BIFROEST_OIDC_CLIENT_ID)
+  # Client secret: prefer a file or the env variable over writing it here.
+  # client_secret_file: "/run/secrets/bifroest_oidc"   # (BIFROEST_OIDC_CLIENT_SECRET_FILE)
+  # client_secret: "..."                               # (BIFROEST_OIDC_CLIENT_SECRET)
+  # scopes: [openid, profile, email, groups]           # (BIFROEST_OIDC_SCOPES)
+  # Claim names. Nextcloud puts group IDs into "groups", Authentik group names.
+  # groups_claim: "groups"
+  # username_claim: "preferred_username"
+  # name_claim: "name"
+
+access:
+  # Members of user_group get their own dashboard; members of admin_group are admins (and users).
+  # Nobody else can log in unless allow_all_users is true.
+  user_group: "bifroest_user"              # (BIFROEST_ACCESS_USER_GROUP)
+  admin_group: "bifroest_admin"            # (BIFROEST_ACCESS_ADMIN_GROUP)
+  allow_all_users: false                   # (BIFROEST_ACCESS_ALLOW_ALL_USERS)
+
+session:
+  # Users log in again via the IdP after this time (usually without a prompt). (BIFROEST_SESSION_MAX_AGE)
+  max_age: "12h"
+
+ui:
+  default_language: "en"                   # en | de (BIFROEST_UI_DEFAULT_LANGUAGE)
+  default_theme: "aurora"                  # aurora | polar | glut | daemmerung (BIFROEST_UI_DEFAULT_THEME); admins can
+                                           # override it in the UI with a built-in or published theme
+
+
+# Icon library used by the search in the link editor (a dashboard-icons compatible layout: tree.json,
+# svg/, png/, webp/). The server fetches and caches icons; browsers never contact the library.
+# icons:
+#   library: on                            # off = no search, previews or slug fetch (BIFROEST_ICONS_LIBRARY)
+#   library_url: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons"   # or your mirror, e.g.
+#                                          # "http://icons.lan:8080"; that exact origin is trusted
+#                                          # (BIFROEST_ICONS_LIBRARY_URL)
+
+# Per-user quotas. Defaults shown; uncomment to change.
+# limits:
+#   links: 500                             # links per dashboard (BIFROEST_LIMITS_LINKS, max 2000)
+#   categories: 50                         # categories per dashboard (BIFROEST_LIMITS_CATEGORIES, max 200)
+#   icons_mb: 20                           # icon storage per user in MiB (BIFROEST_LIMITS_ICONS_MB, max 45)
+# Status sources are normally managed by admins in the UI (Administration → Status sources; stored in
+# instance.json, secrets sealed in instance-secrets.json). Sources listed here are read-only ("locked") in the UI.
+# Visibility is deny by default: without visible_to only admins see a source; rules (first match wins) can
+# narrow or widen it per group/monitor/name. Types: kuma-statuspage, kuma-metrics, gatus, http.
+# status_sources:
+#   - id: homelab
+#     type: kuma-statuspage                # published Uptime Kuma status page, no key needed
+#     name: Homelab
+#     url: "http://uptime-kuma:3001"       # internal addresses are fine (admin-configured)
+#     slug: main
+#     public_url: "https://status.example.com/status/main"
+#     visible_to: [bifroest_user]
+#     rules:
+#       - match: {group: Databases}
+#         visible_to: [bifroest_admin]
+#   - id: kuma-metrics
+#     type: kuma-metrics                   # /metrics with an Uptime Kuma API key
+#     name: Kuma (all monitors)
+#     url: "http://uptime-kuma:3001"
+#     secret_file: "/run/secrets/kuma_api_key"   # or secret_env: BIFROEST_KUMA_KEY
+#   - id: checks
+#     type: http                           # Bifröst checks the targets itself
+#     name: Checks
+#     interval: 60                         # seconds, 10..3600 (default 30)
+#     enabled: true
+#     visible_to: [bifroest_user]
+#     targets:
+#       - {name: Website, group: Web, url: "https://www.example.com", expect: "200-399", timeout: 5}

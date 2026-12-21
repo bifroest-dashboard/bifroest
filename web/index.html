@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Bifröst</title>
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/theme.css">
+<link rel="preload" href="/i18n/{{lang}}.json" as="fetch" crossorigin="anonymous">
+<script src="/assets/i18n.js" defer></script>
+<script src="/assets/app.js" defer></script>
+<script src="/assets/edit.js" defer></script>
+<script src="/assets/admin.js" defer></script>
+<script src="/assets/sources.js" defer></script>
+<script src="/assets/themes.js" defer></script>
+</head>
+<body class="bg-circuit">
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+<div class="circuit" aria-hidden="true"></div>
+<div class="veil" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<div class="wrap" id="app">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="rb" x1="0" x2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset=".35" stop-color="#22d3ee"/><stop offset=".65" stop-color="#4ade80"/><stop offset="1" stop-color="#fbbf24"/></linearGradient></defs><path d="M4 24a12 12 0 0 1 24 0" fill="none" stroke="url(#rb)" stroke-width="3.2" stroke-linecap="round"/><path d="M9.5 24a6.5 6.5 0 0 1 13 0" fill="none" stroke="url(#rb)" stroke-width="2.2" stroke-linecap="round" opacity=".55"/></svg>
+      <span>Bifröst</span>
+    </div>
+    <div class="top-r">
+      <span class="who" id="who"></span>
+      <a class="pill st-pill" id="stpill" href="#" target="_blank" rel="noopener noreferrer"><span class="d unk"></span><span id="stpilltxt">{{t:status.pill}}</span></a>
+      <span class="editbar" role="toolbar" aria-label="{{t:top.edit_toolbar}}">
+        <span class="dirty-dot" id="dirtyDot" hidden title="{{t:top.unsaved}}"></span>
+        <button class="ghost" id="versBtn" type="button">{{t:top.versions}}</button>
+        <button class="ghost" id="addCatBtn" type="button">{{t:top.add_category}}</button>
+        <button class="ghost" id="discardBtn" type="button">{{t:top.discard}}</button>
+        <button class="primary" id="saveBtn" type="button" disabled>{{t:top.save}}</button>
+        <button class="ghost" id="doneBtn" type="button">{{t:top.done}}</button>
+      </span>
+      <button class="pill" id="editBtn" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg><span>{{t:top.edit}}</span></button>
+      <button class="pill icon-only" id="uiBtn" type="button" title="{{t:top.appearance}}" aria-label="{{t:top.appearance}}" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.7-.8 1.7-1.6 0-.5-.2-.8-.5-1.2-.3-.4-.5-.7-.5-1.2 0-.9.8-1.6 1.7-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8" r="1"/></svg></button>
+      <button class="pill icon-only" id="admBtn" type="button" title="{{t:top.admin}}" aria-label="{{t:top.admin}}" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/></svg></button>
+      <button class="pill icon-only" id="logoutBtn" type="button" title="{{t:top.logout}}" aria-label="{{t:top.logout}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg></button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="time" data-time>--:--</div>
+    <div class="sub"><b data-greet></b> · <span data-date></span></div>
+  </section>
+
+  <div class="search">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" type="text" placeholder="{{t:search.placeholder}}" autocomplete="off" spellcheck="false" aria-label="{{t:search.label}}">
+    <kbd>/</kbd>
+  </div>
+
+  <div class="main">
+    <main class="panel" data-edit-hint="{{t:edit.panel_hint}}">
+      <div class="groups" id="groups"></div>
+      <div class="empty" id="empty">{{t:search.empty}}</div>
+    </main>
+    <aside class="kuma" id="kuma" aria-label="{{t:status.label}}" aria-live="polite"></aside>
+  </div>
+</div>
+
+<dialog id="linkDlg">
+  <form class="dlg" id="linkForm" method="dialog" novalidate>
+    <h3 id="linkDlgTitle">{{t:link.edit_title}}</h3>
+    <div class="row">
+      <label>{{t:link.title}}<input type="text" id="fTitle" maxlength="40" required></label>
+      <label>{{t:link.category}}<select id="fCat"></select></label>
+    </div>
+    <label>{{t:link.url}}<input type="url" id="fUrl" maxlength="2048" placeholder="https://…" required></label>
+    <label>{{t:link.monitor}}<select id="fMon"></select></label>
+    <div class="hint" id="fMonHint" hidden>{{t:link.monitor_hidden}}</div>
+    <div class="icon-pick">
+      <div id="fPreview"></div>
+      <div class="icon-src">
+        <div class="line"><button class="btn" type="button" id="fUploadBtn">{{t:link.upload}}</button><input type="file" id="fFile" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" hidden></div>
+        <div class="line"><input type="url" id="fIconUrl" placeholder="{{t:link.icon_url}}"><button class="btn" type="button" id="fIconUrlBtn">{{t:link.load}}</button></div>
+        <div class="line" id="fLibLine"><input type="text" id="fSlug" placeholder="{{t:link.slug}}" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="fLib"><button class="btn" type="button" id="fSlugBtn">{{t:link.load}}</button></div>
+        <div class="lib" id="fLib" role="listbox" aria-label="{{t:link.lib_results}}" hidden></div>
+        <div class="line"><button class="btn" type="button" id="fLetterBtn">{{t:link.letter}}</button><input type="color" id="fColor" value="#6d5bd0" aria-label="{{t:link.letter_color}}"></div>
+      </div>
+    </div>
+    <div class="err" id="fErr" role="alert"></div>
+    <div class="acts"><button class="btn danger" type="button" id="fDelete">{{t:common.delete}}</button><span class="grow"></span>
+      <button class="btn" type="button" id="fCancel">{{t:common.cancel}}</button><button class="btn primary" type="submit" id="fOk">{{t:link.apply}}</button></div>
+  </form>
+</dialog>
+
+<dialog id="versDlg">
+  <div class="dlg">
+    <h3>{{t:top.versions}}</h3>
+    <div class="vers" id="versList"></div>
+    <div class="err" id="vErr" role="alert"></div>
+    <div class="acts"><button class="btn" type="button" id="vExport">{{t:common.export}}</button><button class="btn" type="button" id="vImport">{{t:common.import}}</button><input type="file" id="vImportFile" accept="application/json,.json" hidden><span class="grow"></span><button class="btn" type="button" id="vClose">{{t:common.close}}</button></div>
+  </div>
+</dialog>
+
+<dialog id="askDlg">
+  <div class="dlg">
+    <h3 id="askTitle"></h3>
+    <div id="askText"></div>
+    <div class="acts"><button class="btn" type="button" id="askNo">{{t:common.cancel}}</button><button class="btn primary" type="button" id="askYes">OK</button></div>
+  </div>
+</dialog>
+<dialog id="uiDlg" aria-labelledby="uiTitle">
+  <div class="dlg">
+    <h3 id="uiTitle">{{t:top.appearance}}</h3>
+    <div class="themes" id="uiThemes" role="radiogroup" aria-label="{{t:theme.label}}"></div>
+    <div class="th-acts" id="uiThemeActs">
+      <button class="btn" type="button" id="thDup">{{t:theme.duplicate}}</button>
+      <button class="btn" type="button" id="thEdit">{{t:top.edit}}</button>
+      <button class="btn danger" type="button" id="thDel">{{t:common.delete}}</button>
+      <button class="btn" type="button" id="thExport">{{t:common.export}}</button>
+      <button class="btn" type="button" id="thImport">{{t:common.import}}</button><input type="file" id="thImportFile" accept="application/json,.json" hidden>
+      <button class="btn" type="button" id="thPublish" hidden>{{t:theme.publish}}</button>
+      <button class="btn" type="button" id="thUnpublish" hidden>{{t:theme.unpublish}}</button>
+      <button class="btn" type="button" id="thDefault" hidden>{{t:theme.make_default}}</button>
+    </div>
+    <label class="switch"><input type="checkbox" role="switch" id="uiCircuit"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:ui.circuit}}</span></label>
+    <label class="switch"><input type="checkbox" role="switch" id="uiStatus"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:ui.status}}</span></label>
+    <label class="ui-lang">{{t:ui.language}}<select id="uiLang"><option value="auto">{{t:ui.lang_auto}}</option><option value="en" lang="en">English</option><option value="de" lang="de">Deutsch</option></select></label>
+    <div class="err" id="uiErr" role="alert"></div>
+    <div class="acts"><button class="btn" type="button" id="uiClose">{{t:common.close}}</button></div>
+  </div>
+</dialog>
+<dialog id="themeDlg" aria-labelledby="thTitle">
+  <form class="dlg" id="thForm" method="dialog" novalidate>
+    <h3 id="thTitle">{{t:theme.edit_title}}</h3>
+    <label>{{t:theme.name}}<input type="text" id="thName" maxlength="40" required autocomplete="off"></label>
+    <div class="th-grid" id="thFields"></div>
+    <div class="th-row"><span class="th-lbl">{{t:theme.aurora}}</span><span class="th-cols" id="thAurora"></span></div>
+    <div class="th-row"><span class="th-lbl">{{t:theme.circuit}}</span><span class="th-cols" id="thCircuit"></span></div>
+    <label class="th-range"><span>{{t:theme.circuit_opacity}}</span><output id="thCircOv"></output><input type="range" id="thCircO" min="0" max="100" step="1"></label>
+    <label class="switch"><input type="checkbox" role="switch" id="thMotion"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:theme.motion}}</span></label>
+    <div class="hint" id="thContrast" hidden></div>
+    <div class="err" id="thErr" role="alert"></div>
+    <div class="acts"><span class="grow"></span><button class="btn" type="button" id="thCancel">{{t:common.cancel}}</button><button class="btn primary" type="submit" id="thSave">{{t:top.save}}</button></div>
+  </form>
+</dialog>
+<dialog id="admDlg" aria-labelledby="admTitle">
+  <div class="dlg">
+    <h3 id="admTitle">{{t:top.admin}}</h3>
+    <div class="adm-sec">
+      <div class="adm-h" id="admUsersHead">{{t:admin.users}}</div>
+      <div class="vers" id="admUsers"></div>
+    </div>
+    <div class="adm-sec">
+      <div class="adm-h" id="admSrcHead">{{t:admin.sources}}</div>
+      <div class="vers" id="admSrcs"></div>
+      <div class="adm-tpl"><span id="admSrcHint">{{t:admin.sources_hint}}</span><span class="grow"></span><button class="btn" type="button" id="admSrcAdd">{{t:admin.add_source}}</button></div>
+    </div>
+    <div class="adm-sec">
+      <div class="adm-h">{{t:admin.template}}</div>
+      <div class="adm-tpl"><span id="admTplText"></span><span class="grow"></span>
+        <button class="btn" type="button" id="admTplSet">{{t:admin.tpl_set_btn}}</button><button class="btn danger" type="button" id="admTplClear" hidden>{{t:admin.tpl_clear_btn}}</button></div>
+    </div>
+    <div class="err" id="admErr" role="alert"></div>
+    <div class="acts"><button class="btn" type="button" id="admClose">{{t:common.close}}</button></div>
+  </div>
+</dialog>
+<dialog id="srcDlg" aria-labelledby="srcTitle">
+  <form class="dlg" id="srcForm" method="dialog" novalidate>
+    <h3 id="srcTitle">{{t:srcdlg.title}}</h3>
+    <div class="row">
+      <label>{{t:srcdlg.type}}<select id="sType"></select></label>
+      <label>ID<input type="text" id="sId" maxlength="48" placeholder="{{t:srcdlg.id_placeholder}}" autocomplete="off"></label>
+    </div>
+    <div class="row">
+      <label>{{t:theme.name}}<input type="text" id="sName" maxlength="60" autocomplete="off"></label>
+      <label>{{t:srcdlg.interval}}<input type="number" id="sInterval" min="10" max="3600" placeholder="30"></label>
+    </div>
+    <label data-for="kuma-statuspage kuma-metrics gatus">{{t:srcdlg.base_url}}<input type="url" id="sUrl" placeholder="http://uptime-kuma:3001"></label>
+    <label data-for="kuma-statuspage">{{t:srcdlg.slug}}<input type="text" id="sSlug" maxlength="48" placeholder="main"></label>
+    <div class="adm-sec" data-for="http"><div class="adm-h">{{t:srcdlg.targets}}</div><div class="src-rows" id="sTargets"></div><div><button class="btn" type="button" id="sAddTarget">{{t:srcdlg.add_target}}</button></div></div>
+    <div class="row" data-for="gatus http">
+      <label>{{t:srcdlg.auth}}<select id="sAuth"></select></label>
+      <label id="sAuthUserL">{{t:srcdlg.auth_user}}<input type="text" id="sAuthUser" autocomplete="off"></label>
+      <label id="sAuthHeaderL">{{t:srcdlg.auth_header}}<input type="text" id="sAuthHeader" autocomplete="off" placeholder="X-Api-Key"></label>
+    </div>
+    <label id="sSecretL"><span id="sSecretLbl">Secret</span><input type="password" id="sSecret" autocomplete="new-password"></label>
+    <label class="chk" id="sClearL"><input type="checkbox" id="sClear"><span>{{t:srcdlg.secret_clear}}</span></label>
+    <label>{{t:srcdlg.public_url}}<input type="url" id="sPublic" placeholder="https://status.example.com/status/main"></label>
+    <label>{{t:srcdlg.visible}}<input type="text" id="sVis" autocomplete="off"></label>
+    <div class="adm-sec"><div class="adm-h">{{t:srcdlg.rules}}</div><div class="src-rows" id="sRules"></div><div><button class="btn" type="button" id="sAddRule">{{t:srcdlg.add_rule}}</button></div></div>
+    <label class="switch"><input type="checkbox" role="switch" id="sEnabled"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:srcdlg.enabled}}</span></label>
+    <div class="err" id="sErr" role="alert"></div>
+    <div class="acts"><span class="grow"></span><button class="btn" type="button" id="sCancel">{{t:common.cancel}}</button><button class="btn primary" type="submit" id="sOk">{{t:top.save}}</button></div>
+  </form>
+</dialog>
+<div class="flash" id="flash" hidden role="status"></div>
+</body>
+</html>

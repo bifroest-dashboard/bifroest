@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+*{box-sizing:border-box;margin:0}
+html,body{min-height:100%}
+body{background:#04050a radial-gradient(80% 60% at 50% 0%,rgba(91,60,255,.28),transparent 70%);color:#f4f5fb;font:15px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}
+.card{max-width:440px;text-align:center;padding:36px 32px;border-radius:26px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09)}
+svg{width:44px;height:44px;margin-bottom:12px}
+h1{font-size:20px;font-weight:600;margin-bottom:8px}
+p{color:rgba(236,238,255,.62);margin-bottom:22px}
+a{display:inline-block;padding:10px 20px;border-radius:999px;background:#f4f5fb;color:#0b0c12;text-decoration:none;font-weight:600;font-size:14px}

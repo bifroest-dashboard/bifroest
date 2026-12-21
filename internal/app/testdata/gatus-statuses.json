@@ -1,0 +1,100 @@
+[
+ {
+  "name": "frontend",
+  "group": "core",
+  "key": "core_frontend",
+  "results": [
+   {
+    "status": 200,
+    "hostname": "www.example.com",
+    "duration": 51234567,
+    "success": true,
+    "timestamp": "2026-12-20T10:00:00.123456789Z",
+    "conditionResults": [
+     {
+      "condition": "[STATUS] == 200",
+      "success": true
+     }
+    ]
+   },
+   {
+    "status": 200,
+    "hostname": "www.example.com",
+    "duration": 48000000,
+    "success": true,
+    "timestamp": "2026-12-20T10:01:00Z",
+    "conditionResults": [
+     {
+      "condition": "[STATUS] == 200",
+      "success": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "api",
+  "group": "core",
+  "key": "core_api",
+  "results": [
+   {
+    "status": 200,
+    "hostname": "www.example.com",
+    "duration": 21000000,
+    "success": true,
+    "timestamp": "2026-12-20T10:00:00Z",
+    "conditionResults": [
+     {
+      "condition": "[STATUS] == 200",
+      "success": true
+     }
+    ]
+   },
+   {
+    "status": 503,
+    "hostname": "www.example.com",
+    "duration": 5000000000,
+    "success": false,
+    "timestamp": "2026-12-20T10:01:00Z",
+    "conditionResults": [
+     {
+      "condition": "[STATUS] == 200",
+      "success": false
+     },
+     {
+      "condition": "[RESPONSE_TIME] < 300",
+      "success": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "name": "blog",
+  "key": "_blog",
+  "results": []
+ },
+ {
+  "name": "dns",
+  "group": "infra",
+  "key": "infra_dns",
+  "results": [
+   {
+    "status": 200,
+    "hostname": "www.example.com",
+    "duration": 0,
+    "success": false,
+    "timestamp": "2026-12-20T10:01:00+01:00",
+    "errors": [
+     "lookup ns.example.com: no such host"
+    ],
+    "conditionResults": [
+     {
+      "condition": "[STATUS] == 200",
+      "success": false
+     }
+    ]
+   }
+  ]
+ }
+]

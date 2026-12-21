@@ -1,0 +1,8 @@
+# Minimal Caddy site for Bifröst (used by examples/compose.yaml).
+# Caddy obtains the certificate automatically and keeps the Host header.
+dash.example.com {
+	reverse_proxy bifroest:8080 {
+		# Bifröst reads only X-Real-IP (trusted from server.trusted_proxies).
+		header_up X-Real-IP {remote_host}
+	}
+}

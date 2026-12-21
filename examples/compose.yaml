@@ -1,0 +1,69 @@
+# Bifröst behind Caddy (automatic HTTPS) – minimal, hardened example.
+#
+# Before the first start:
+#   mkdir -p data && sudo chown 10001:10001 data && sudo chmod 700 data
+#   printf '%s' 'YOUR-CLIENT-SECRET' > oidc_client_secret
+#   sudo chown 10001:10001 oidc_client_secret && sudo chmod 400 oidc_client_secret
+#   cp bifroest.yaml data/bifroest.yaml   # optional; every setting can also come from the environment
+# Then: docker compose up -d
+#
+# Pin a version (and ideally its digest) instead of :latest for production, and verify the
+# signature first – see "Verifying the image" in the README.
+
+services:
+  bifroest:
+    image: ghcr.io/bifroest-dashboard/bifroest:latest   # or :v0.1.0 / :0.1, optionally @sha256:<digest>
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 128
+    environment:
+      BIFROEST_PUBLIC_URL: "https://dash.example.com"
+      BIFROEST_OIDC_ISSUER: "https://auth.example.com/application/o/bifroest/"
+      BIFROEST_OIDC_CLIENT_ID: "bifroest"
+      BIFROEST_OIDC_CLIENT_SECRET_FILE: "/run/secrets/oidc_client_secret"
+      # The default trusts only loopback. Caddy reaches Bifröst from the "proxy" network below, so
+      # trust exactly that subnet (with Docker's automatic subnets you would need e.g. 172.16.0.0/12).
+      BIFROEST_TRUSTED_PROXIES: "172.30.0.0/24"
+    secrets:
+      - oidc_client_secret
+    volumes:
+      - ./data:/config
+    networks:
+      - proxy
+    # No published ports: only the reverse proxy talks to Bifröst.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+secrets:
+  oidc_client_secret:
+    file: ./oidc_client_secret
+
+volumes:
+  caddy_data:
+  caddy_config:

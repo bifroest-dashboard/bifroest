@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Hourly vulnerability scan: govulncheck on the source (main) and on the binary of the latest
+# released image. Findings fail the run and open (or update) one issue labelled "security".
+name: Vulnerability scan
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: vuln-scan
+  cancel-in-progress: false
+
+env:
+  GOVULNCHECK_VERSION: v1.11.0
+  GOTOOLCHAIN: local
+  IMAGE: ghcr.io/bifroest-dashboard/bifroest
+  ISSUE_TITLE: "govulncheck: reachable vulnerabilities found"
+
+jobs:
+  scan:
+    name: govulncheck (source + released binary)
+    if: github.repository == 'bifroest-dashboard/bifroest'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go (version from go.mod)
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install govulncheck
+        run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      - name: Scan source
+        id: source
+        run: |
+          set +e
+          "$(go env GOPATH)/bin/govulncheck" ./... > "$RUNNER_TEMP/source.txt" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/source.txt"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Scan binary of the latest released image
+        id: binary
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if ! docker pull --quiet --platform linux/amd64 "${IMAGE}:latest"; then
+            # skipping is only fine before the first release; afterwards a failed pull is an error
+            releases="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | { grep -cE 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || true; })"
+            if [ "$releases" != "0" ]; then
+              echo "::error::could not pull ${IMAGE}:latest although ${releases} release tag(s) exist"
+              echo "rc=1" >> "$GITHUB_OUTPUT" # fails the run in the last step
+              echo "pull of ${IMAGE}:latest failed" > "$RUNNER_TEMP/binary.txt"
+              exit 0
+            fi
+            echo "::warning::no release tag yet – binary scan skipped"
+            echo "rc=0" >> "$GITHUB_OUTPUT"
+            echo "skipped" > "$RUNNER_TEMP/binary.txt"
+            exit 0
+          fi
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}:latest")"
+          cid="$(docker create --platform linux/amd64 "${IMAGE}:latest")"
+          docker cp "$cid:/bifroest" "$RUNNER_TEMP/bifroest"
+          docker rm "$cid" > /dev/null
+          set +e
+          {
+            echo "image: $digest"
+            "$(go env GOPATH)/bin/govulncheck" -mode=binary "$RUNNER_TEMP/bifroest"
+          } > "$RUNNER_TEMP/binary.txt" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/binary.txt"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the security issue
+        if: steps.source.outputs.rc == '3' || steps.binary.outputs.rc == '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ids="$(cat "$RUNNER_TEMP/source.txt" "$RUNNER_TEMP/binary.txt" | { grep -oE 'GO-[0-9]{4}-[0-9]+' || true; } | sort -u | tr '\n' ' ')"
+          marker="<!-- govulncheck-ids: ${ids} -->"
+          body="$RUNNER_TEMP/issue.md"
+          {
+            echo "$marker"
+            echo "govulncheck found reachable vulnerabilities: ${ids:-see output}. Run: $RUN_URL"
+            echo
+            echo "### Source (main)"
+            echo '```'
+            head -c 25000 "$RUNNER_TEMP/source.txt"
+            echo '```'
+            echo
+            echo "### Binary of \`${IMAGE}:latest\`"
+            echo '```'
+            head -c 25000 "$RUNNER_TEMP/binary.txt"
+            echo '```'
+          } > "$body"
+          gh label create security --color B60205 --description "Security-relevant" 2>/dev/null || true
+          # shellcheck disable=SC2016 # $ENV is a jq variable, not a shell one
+          number="$(gh issue list --state open --label security --limit 100 --json number,title \
+            --jq 'map(select(.title == $ENV.ISSUE_TITLE)) | .[0].number // empty')"
+          if [ -n "$number" ]; then
+            # Comment only when the set of findings changed (the job runs hourly).
+            existing="$(gh issue view "$number" --json body,comments --jq '[.body] + [.comments[].body] | join("\n")')"
+            if grep -qF -- "$marker" <<< "$existing"; then
+              echo "issue #$number already lists these findings"
+            else
+              gh issue comment "$number" --body-file "$body"
+            fi
+          else
+            gh issue create --title "$ISSUE_TITLE" --label security --body-file "$body"
+          fi
+
+      - name: Fail on findings or scan errors
+        env:
+          SOURCE_RC: ${{ steps.source.outputs.rc }}
+          BINARY_RC: ${{ steps.binary.outputs.rc }}
+        run: |
+          if [ "$SOURCE_RC" != "0" ] || [ "$BINARY_RC" != "0" ]; then
+            echo "::error::govulncheck exit codes: source=$SOURCE_RC binary=$BINARY_RC (3 = vulnerabilities found)"
+            exit 1
+          fi
