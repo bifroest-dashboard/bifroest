@@ -296,6 +296,13 @@ func cleanupLegacySecrets(inst *Instance, logf func(string, ...any)) {
 		logf("status: checking the old %s failed (it is no longer read): %v", legacySecretsFile, err)
 		return
 	}
+	if inst.Get().LegacySecretsResult == nil {
+		// secrets_folded without fold counts was set by an unreleased pre-0.1.1 build whose fold could mark the
+		// file as folded without moving undecryptable secrets. Never delete it automatically and never re-import
+		// it (secrets cleared since then must not come back): the admin checks it by hand.
+		logf("error: status: %s is kept: it was marked as folded by an earlier development build without a fold record, so some of its secrets may not have been moved. Check the status sources in the admin panel, set missing secrets again, then delete the file", legacySecretsFile)
+		return
+	}
 	if kept := inst.Get().LegacySecretsKept; len(kept) > 0 {
 		logf("error: status: %s is kept because the secrets of source(s) %s (%d) could not be moved into instance.json; set them again in the admin panel, then delete the file", legacySecretsFile, strings.Join(kept, ", "), len(kept))
 		return
@@ -311,9 +318,6 @@ func cleanupLegacySecrets(inst *Instance, logf func(string, ...any)) {
 	if err := syncDir(inst.dir); err != nil {
 		logf("status: syncing the data dir after removing %s failed: %v", legacySecretsFile, err)
 	}
-	if r := inst.Get().LegacySecretsResult; r != nil {
-		logf("status: removed the old %s (its fold moved %d secret(s) into instance.json, kept %d, skipped %d)", legacySecretsFile, r.Moved, r.Kept, r.Skipped)
-	} else {
-		logf("status: removed the old %s (folded by an earlier start)", legacySecretsFile)
-	}
+	r := inst.Get().LegacySecretsResult
+	logf("status: removed the old %s (its fold moved %d secret(s) into instance.json, kept %d, skipped %d)", legacySecretsFile, r.Moved, r.Kept, r.Skipped)
 }

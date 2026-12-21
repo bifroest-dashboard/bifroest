@@ -46,9 +46,12 @@ All notable changes to this project are documented here. The format is based on
   old file stays unchanged, `secrets_folded` is not set, those sources have no secret, and every start logs an
   `error:` line. Restore the original key and restart to recover the secrets. The sources present at that
   point are recorded (`legacy_secrets_deferred`); a later move gives an old secret only to one of them whose
-  address and authentication are unchanged, never to a source created later with the same id.
-  `migrate-v1` never creates a session key next to an unmoved `instance-secrets.json`, and stops if the
-  secrets cannot be moved. A secret that can still be decrypted but cannot be
+  address and authentication are unchanged, never to a source created later with the same id (deleting a
+  source also drops its record). `migrate-v1` never creates a session key next to an unmoved
+  `instance-secrets.json`, and stops if the secrets cannot be moved (with a wrong key it may still record
+  the deferral in `instance.json` before stopping). A data dir marked `secrets_folded` without a fold
+  record (only unreleased development builds wrote that) keeps the old file and logs an `error:` line;
+  check the sources, set missing secrets again, then delete the file by hand. A secret that can still be decrypted but cannot be
   moved (its source is larger than 128 KiB and disabled) is never discarded: the old file is kept, the
   source is listed in `legacy_secrets_kept`, and every start logs an `error:` line until you enter the secret
   again and delete the file. `migrate-v1` performs the same move first, so the status source `legacy` it

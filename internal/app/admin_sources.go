@@ -341,6 +341,16 @@ func (a *App) handleAdminSourceDelete(w http.ResponseWriter, r *http.Request) {
 			return ErrNoUser
 		}
 		d.StatusSources = out
+		// a deferred 0.1.0 secret fold must never hand the old secret to a later source with the same id
+		if def := d.LegacySecretsDeferred; def != nil {
+			keep := make([]LegacySourceRef, 0, len(def.Sources))
+			for _, r := range def.Sources {
+				if r.ID != id {
+					keep = append(keep, r)
+				}
+			}
+			d.LegacySecretsDeferred = &LegacyDeferral{Sources: keep}
+		}
 		return nil
 	})
 	if errors.Is(err, ErrNoUser) {

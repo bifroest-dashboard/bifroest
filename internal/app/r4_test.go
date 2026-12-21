@@ -155,7 +155,11 @@ func TestLegacySecretsRemovedOnlyLaterAndDurable(t *testing.T) {
 
 func TestLegacyRemnantNeverBlocksStartup(t *testing.T) {
 	e := newEnv(t)
-	if err := e.app.inst.Update(func(d *InstanceData) error { d.SecretsFolded = true; return nil }); err != nil {
+	if err := e.app.inst.Update(func(d *InstanceData) error {
+		d.SecretsFolded = true
+		d.LegacySecretsResult = &LegacyFoldCounts{}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(e.dir, legacySecretsFile)
