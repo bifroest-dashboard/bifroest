@@ -100,7 +100,7 @@ func TestSettingsRejects(t *testing.T) {
 		"duplicate top block": minimalYAML + "server:\n  listen: \":1\"\n",
 		"zero links limit":    minimalYAML + "limits:\n  links: 0\n",
 		"huge links limit":    minimalYAML + "limits:\n  links: 100000\n",
-		"huge icons limit":    minimalYAML + "limits:\n  icons_mb: 4096\n",
+		"zero icons limit":    minimalYAML + "limits:\n  icons_mb: 0\n",
 		"unknown limit":       minimalYAML + "limits:\n  themes: 3\n",
 		"string limit":        minimalYAML + "limits:\n  categories: many\n",
 	}

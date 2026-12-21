@@ -239,11 +239,16 @@ func (c *SourceConfig) Validate() error {
 			return fmt.Errorf("rule %d visible_to: %v", i+1, err)
 		}
 	}
+	// the size check comes last: a source failing only this one is otherwise valid (see validSourceList)
 	if b, err := json.MarshalIndent(c, "    ", "  "); err != nil || len(b) > maxSourceBytes {
-		return fmt.Errorf("source too large (max %d KiB)", maxSourceBytes>>10)
+		return fmt.Errorf("%w (max %d KiB)", errSourceTooLarge, maxSourceBytes>>10)
 	}
 	return nil
 }
+
+// errSourceTooLarge: the source exceeds maxSourceBytes. Writes refuse it; instance.json loads keep such a
+// source (stored before the cap existed) but disable it until an admin shrinks or deletes it.
+var errSourceTooLarge = errors.New("source too large")
 
 func validSecret(s string) bool {
 	if len(s) > maxSecretLen || !utf8.ValidString(s) {

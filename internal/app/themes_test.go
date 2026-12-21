@@ -347,7 +347,7 @@ func TestThemePublishAndDefault(t *testing.T) {
 	raw["themes"] = []map[string]any{{"id": "i-000000000000", "name": "x", "bg": "red;}body{"}}
 	b, _ = json.Marshal(raw)
 	os.WriteFile(filepath.Join(e.dir, "instance.json"), b, 0o600)
-	if _, err := LoadInstance(e.dir); err == nil {
+	if _, err := LoadInstance(e.dir, nil); err == nil {
 		t.Fatal("invalid instance theme accepted")
 	}
 }

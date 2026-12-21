@@ -3,9 +3,13 @@
 # GitHub build attestation and a GitHub release carrying the CHANGELOG section and image digests.
 # Triggered by a vX.Y.Z tag on main, or manually (from main) to rebuild an existing tag.
 #
-# Tags: vX.Y.Z is immutable and only ever pushed once (by the tag push). A manual rebuild publishes the new
-# image as vX.Y.Z-rebuild.<run number> and never touches vX.Y.Z. X.Y and latest are moved last, and only if
-# the release is still the highest one at that moment (re-checked against the remote tags).
+# Tags: vX.Y.Z is immutable. The image is pushed by digest only, signed, attested and verified, and only then
+# tagged; so a vX.Y.Z tag always names a verified image. A re-run finding vX.Y.Z already present resumes
+# (shared tags, GitHub release) only if that digest verifies as signed by this workflow, otherwise it fails.
+# The existence check asks the registry API directly: only HTTP 404 means "absent", any other error fails.
+# A manual rebuild publishes the new image as vX.Y.Z-rebuild.<run number> and never touches vX.Y.Z. X.Y and
+# latest are moved last, and only if the release is still the highest one at that moment (re-checked against
+# the remote tags).
 name: Release
 
 on:
@@ -115,14 +119,39 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Refuse to overwrite an immutable tag
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Check the immutable tag
+        id: existing
         env:
           IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if docker buildx imagetools inspect "${IMAGE}:${IMAGE_TAG}" > /dev/null 2>&1; then
-            echo "::error::${IMAGE}:${IMAGE_TAG} already exists; release tags are never overwritten (use a manual rebuild)"
-            exit 1
-          fi
+          rc=0
+          digest="$(.github/scripts/ghcr-tag-digest.sh "${IMAGE#ghcr.io/}" "$IMAGE_TAG")" || rc=$?
+          case "$rc" in
+            3)
+              echo "${IMAGE}:${IMAGE_TAG} does not exist yet"
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              ;;
+            0)
+              # resume only an image this workflow signed; anything else under the tag is never adopted
+              if ! cosign verify "${IMAGE}@${digest}" \
+                --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+                --certificate-oidc-issuer "$SIGNER_ISSUER" > /dev/null; then
+                echo "::error::${IMAGE}:${IMAGE_TAG} exists (${digest}) but is not signed by this workflow; release tags are never overwritten"
+                exit 1
+              fi
+              echo "::notice::${IMAGE}:${IMAGE_TAG} already exists as a verified release (${digest}); resuming"
+              { echo "exists=true"; echo "digest=${digest}"; } >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::could not determine whether ${IMAGE}:${IMAGE_TAG} exists"
+              exit 1
+              ;;
+          esac
 
       - name: Image metadata
         id: meta
@@ -132,7 +161,8 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           flavor: latest=false
-          # only the immutable tag here; X.Y and latest are moved at the end (see "Move shared tags")
+          # labels and annotations only: the build pushes by digest; the version tag is created after
+          # verification ("Create the release tag"), X.Y and latest at the end ("Move shared tags")
           tags: |
             type=raw,value=${{ steps.tag.outputs.image_tag }}
           labels: |
@@ -145,16 +175,17 @@ jobs:
             org.opencontainers.image.revision=${{ steps.facts.outputs.revision }}
             org.opencontainers.image.created=${{ steps.facts.outputs.created }}
 
-      - name: Build and push (linux/amd64, linux/arm64)
+      - name: Build and push by digest (linux/amd64, linux/arm64)
         id: build
+        if: steps.existing.outputs.exists != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           SOURCE_DATE_EPOCH: ${{ steps.facts.outputs.epoch }}
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          # no tag yet: the version tag is created only after signing and verification
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
           build-args: |
@@ -163,15 +194,14 @@ jobs:
           sbom: true
           provenance: mode=max
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
       - name: Sign image (keyless)
+        if: steps.existing.outputs.exists != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
       - name: Attest build provenance
+        if: steps.existing.outputs.exists != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -179,6 +209,7 @@ jobs:
           push-to-registry: true
 
       - name: Verify signature
+        if: steps.existing.outputs.exists != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
@@ -186,11 +217,47 @@ jobs:
             --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
             --certificate-oidc-issuer "$SIGNER_ISSUER" > /dev/null
 
+      - name: Create the release tag
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repo="${IMAGE#ghcr.io/}"
+          rc=0
+          current="$(.github/scripts/ghcr-tag-digest.sh "$repo" "$IMAGE_TAG")" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "::error::${IMAGE}:${IMAGE_TAG} appeared meanwhile (${current}); not overwritten"
+            exit 1
+          elif [ "$rc" -ne 3 ]; then
+            echo "::error::could not determine whether ${IMAGE}:${IMAGE_TAG} exists"
+            exit 1
+          fi
+          docker buildx imagetools create --tag "${IMAGE}:${IMAGE_TAG}" "${IMAGE}@${DIGEST}"
+          got="$(.github/scripts/ghcr-tag-digest.sh "$repo" "$IMAGE_TAG")"
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::error::${IMAGE}:${IMAGE_TAG} points to ${got}, expected ${DIGEST}"
+            exit 1
+          fi
+
+      - name: Release digest
+        id: release
+        env:
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no release digest"
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
       - name: Move shared tags (X.Y, latest) if still the highest release
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           MINOR: ${{ steps.tag.outputs.minor }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.release.outputs.digest }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           # re-read the release tags from the remote right now: a newer release pushed meanwhile wins
@@ -215,7 +282,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.tag.outputs.tag }}
           IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.release.outputs.digest }}
         run: |
           out="$RUNNER_TEMP/assets"
           mkdir -p "$out"

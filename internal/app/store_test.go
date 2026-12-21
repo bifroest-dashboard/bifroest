@@ -70,7 +70,7 @@ func TestCrashBetweenTmpAndRenameKeepsOldFile(t *testing.T) {
 	s := newTestStore(t)
 	before, _ := os.ReadFile(filepath.Join(s.dir, "links.json"))
 	c, etag := s.Get()
-	testHookPreRename = func() error { return errors.New("simulated crash") }
+	testHookPreRename = func(string) error { return errors.New("simulated crash") }
 	defer func() { testHookPreRename = nil }()
 	nc := *c
 	if _, err := s.Save(&nc, etag); err == nil {

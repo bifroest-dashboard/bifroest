@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -64,7 +65,11 @@ func (a *App) sourceSecret(id string) string {
 func (a *App) applySources() {
 	var list []ConfiguredSource
 	for _, c := range a.sourceConfigs() {
-		list = append(list, ConfiguredSource{Cfg: c, Locked: a.isLocked(c.ID), Secret: a.sourceSecret(c.ID)})
+		locked := a.isLocked(c.ID)
+		if !locked && a.inst.Oversized(c.ID) {
+			c.Enabled = false // stored before the size cap: kept, never polled (see LoadInstance)
+		}
+		list = append(list, ConfiguredSource{Cfg: c, Locked: locked, Secret: a.sourceSecret(c.ID)})
 	}
 	for _, c := range a.inst.Get().StatusSources {
 		if a.isLocked(c.ID) {
@@ -79,9 +84,11 @@ type sourceView struct {
 	Locked    bool         `json:"locked"`
 	SecretSet bool         `json:"secret_set"`
 	Health    SourceHealth `json:"health"`
+	// Invalid explains why a stored source is disabled (larger than the cap, see LoadInstance).
+	Invalid string `json:"invalid,omitempty"`
 }
 
-func (a *App) sourceViews() []sourceView {
+func (a *App) sourceViews(r *http.Request) []sourceView {
 	out := []sourceView{}
 	now := a.now()
 	for _, p := range a.sources.list() {
@@ -89,13 +96,18 @@ func (a *App) sourceViews() []sourceView {
 		if c.VisibleTo == nil {
 			c.VisibleTo = []string{}
 		}
-		out = append(out, sourceView{SourceConfig: c, Locked: locked, SecretSet: a.sourceSecret(c.ID) != "", Health: p.health(now)})
+		v := sourceView{SourceConfig: c, Locked: locked, SecretSet: a.sourceSecret(c.ID) != "", Health: p.health(now)}
+		if !locked && a.inst.Oversized(c.ID) {
+			v.Invalid = a.msg(r, "srv.source_oversized", "max", strconv.Itoa(maxSourceBytes>>10))
+			v.Health.State, v.Health.Error = "disabled", v.Invalid
+		}
+		out = append(out, v)
 	}
 	return out
 }
 
 func (a *App) handleAdminSources(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"sources": a.sourceViews(), "types": sourceTypes,
+	writeJSON(w, 200, map[string]any{"sources": a.sourceViews(r), "types": sourceTypes,
 		"groups": map[string]string{"admin": a.set.AdminGroup, "user": a.set.UserGroup}})
 }
 
@@ -149,8 +161,12 @@ func (a *App) setSecret(id, v string) error {
 }
 
 // changeSource applies a source definition change together with its secret as one step (caller holds srcMu):
-// the secret is written first, then instance.json; if the second write fails the previous secret is put back.
-// The pollers are only re-applied after both succeeded, so a half-applied change never becomes active.
+// the secret is written first, then instance.json; if the second write was not committed the previous secret
+// is put back. Both writes follow the commit model (commit.go): a write that is visible counts as done even if
+// its directory sync failed, so a committed definition is never paired with a rolled-back secret. A crash
+// between the two writes leaves either an orphan secret (removed at the next start) or a source without its
+// secret (shown as secret_set false). The pollers are re-applied after both succeeded, and also after a failed
+// rollback, so they always run what is stored.
 func (a *App) changeSource(id string, secret string, setSecret bool, update func(*InstanceData) error) error {
 	prev := a.secrets.Get(id)
 	if setSecret && secret != prev {
@@ -161,13 +177,30 @@ func (a *App) changeSource(id string, secret string, setSecret bool, update func
 	if err := a.inst.Update(update); err != nil {
 		if setSecret && secret != prev {
 			if rerr := a.setSecret(id, prev); rerr != nil {
-				a.logf("admin: source %q: restoring the previous secret failed: %v", id, rerr)
+				a.logf("admin: source %q: instance.json not saved (%v) and restoring the previous secret failed: %v", id, err, rerr)
+				a.applySources()
+				return fmt.Errorf("%v; restoring the previous secret failed: %w", err, rerr) // always a 500
 			}
 		}
 		return err
 	}
 	a.applySources()
 	return nil
+}
+
+// pruneOrphanSecrets removes stored secrets whose source is gone (interrupted create/delete); startup only.
+func (a *App) pruneOrphanSecrets() {
+	known := map[string]bool{}
+	for _, c := range a.inst.Get().StatusSources {
+		known[c.ID] = true
+	}
+	gone, err := a.secrets.PruneExcept(known)
+	if len(gone) > 0 {
+		a.logf("status: removing %d stored secret(s) of unknown sources %q", len(gone), gone)
+	}
+	if err != nil {
+		a.logf("status: removing secrets of unknown sources failed (they stay unused): %v", err)
+	}
 }
 
 // instErr answers a failed instance.json update: too large 413, invalid 422 (translated), otherwise 500.
@@ -184,8 +217,8 @@ func (a *App) instErr(w http.ResponseWriter, r *http.Request, what string, err e
 	}
 }
 
-func (a *App) viewOf(id string) any {
-	for _, v := range a.sourceViews() {
+func (a *App) viewOf(r *http.Request, id string) any {
+	for _, v := range a.sourceViews(r) {
 		if v.ID == id {
 			return v
 		}
@@ -237,7 +270,7 @@ func (a *App) handleAdminSourceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "source-create", in.ID)
-	writeJSON(w, http.StatusCreated, a.viewOf(in.ID))
+	writeJSON(w, http.StatusCreated, a.viewOf(r, in.ID))
 }
 
 func (a *App) handleAdminSourceUpdate(w http.ResponseWriter, r *http.Request) {
@@ -283,7 +316,7 @@ func (a *App) handleAdminSourceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "source-update", id)
-	writeJSON(w, 200, a.viewOf(id))
+	writeJSON(w, 200, a.viewOf(r, id))
 }
 
 func (a *App) handleAdminSourceDelete(w http.ResponseWriter, r *http.Request) {
@@ -388,5 +421,5 @@ func (a *App) handleAdminSourceOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	a.applySources()
 	a.audit(r, "source-order", "sources")
-	writeJSON(w, 200, map[string]any{"sources": a.sourceViews()})
+	writeJSON(w, 200, map[string]any{"sources": a.sourceViews(r)})
 }

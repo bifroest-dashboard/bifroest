@@ -160,7 +160,7 @@ func TestMigrateV1(t *testing.T) {
 	if _, err := MigrateV1(&Settings{Issuer: e.iss.srv.URL, DataDir: e.dir, Limits: set.Limits, DefaultTheme: "aurora"}, src, false, logf); err != nil {
 		t.Fatal(err)
 	}
-	inst2, _ := LoadInstance(e.dir) // the server reads instance.json at start
+	inst2, _ := LoadInstance(e.dir, nil) // the server reads instance.json at start
 	e.app.inst = inst2
 	sc, _ := sessionFor(t, e)
 	var links struct {

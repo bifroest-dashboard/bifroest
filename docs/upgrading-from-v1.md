@@ -67,7 +67,7 @@ moving the directory back until then.
 
 | v1 file | Required | v2 result |
 |---|---|---|
-| `owner.json` | yes | Must contain `sub`. `username` becomes the profile's username and display name. `pinned_at` (RFC 3339) becomes the profile's creation date. |
+| `owner.json` | yes | Must contain `sub`, which must be one v2 accepts at login (1–255 printable ASCII characters, no spaces). Otherwise the migration stops before writing anything, and the `sub` is never changed. `username` becomes the profile's username and display name. `pinned_at` (RFC 3339) becomes the profile's creation date. |
 | `links.json` | yes | `users/<uid>/links.json`, validated and rewritten. Old `"monitor": <id>` link references become `{"source": "legacy", "monitor": "<id>"}`. |
 | `backups/links-*-v<N>.json` | no | Copied if the name matches and the content is a valid dashboard. The modification time is kept. Invalid backups are skipped with a log line. |
 | `icons/*` | no | Copied if the name is valid and the content passes the same checks as an upload (format sniffing, SVG filter). Invalid or oversized icons are skipped. |
@@ -88,6 +88,11 @@ slug), it becomes the instance-wide status source **`legacy`** in `instance.json
   `<base>/status/<slug>`
 - visible **to the `access.admin_group` only**, until an admin changes the visibility in the UI
 - An existing source with the id `legacy` in `instance.json` is replaced.
+- If `bifroest.yaml` already defines a source with the id `legacy`, the migration stops before writing
+  anything (that YAML source would hide the migrated one). Rename the YAML source first.
+- `instance.json` is updated before the user directory is put in place. If a later step fails, the change is
+  rolled back. If the process is killed in between, `legacy` may exist without the migrated user. Run the
+  command again: it reuses the source.
 
 The migrated links keep pointing to their monitors through this source. See
 [Status sources](status-sources.md) for visibility rules, and for switching to another source type.
@@ -97,7 +102,8 @@ The migrated links keep pointing to their monitors through this source. See
 v2 identifies users by `uid` = the first 32 hex characters of
 `sha256(<oidc.issuer without trailing slash> + "\0" + <sub>)`. `migrate-v1` uses the `sub` from v1's
 `owner.json`. When the owner logs in to v2 with the same IdP account, the IdP sends the same `sub`, and they
-land on the migrated dashboard.
+land on the migrated dashboard. v2 accepts only a `sub` of 1–255 printable ASCII characters without spaces,
+so `migrate-v1` refuses any other `sub` up front: such a user could never log in.
 
 v2 grants access by group, not by a pinned owner. The v1 owner must be a member of `access.user_group`, or of
 `access.admin_group` to manage the instance. See [OIDC](oidc.md#groups-and-access). The migrated profile

@@ -312,7 +312,7 @@ func (s *ThemeStore) writeLocked(list []Theme) error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(s.path, append(b, '\n'), 0o600)
+	return acceptCommitted(atomicWrite(s.path, append(b, '\n'), 0o600), s.logf)
 }
 
 func (s *ThemeStore) List() []Theme {

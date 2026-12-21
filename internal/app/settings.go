@@ -48,6 +48,9 @@ type Settings struct {
 
 	Limits Limits
 
+	// Warnings are adjustments made while loading (e.g. a clamped limit); the caller logs them.
+	Warnings []string
+
 	// Icon library (icons: section): IconLibraryOff disables slug fetch + search; IconLibraryURL "" = default.
 	IconLibraryOff bool
 	IconLibraryURL string
@@ -285,7 +288,7 @@ func (fc *fileConfig) loadSources(s *Settings, getenv func(string) string) error
 			s.SourceSecrets[c.ID] = secret
 		}
 	}
-	if err := validSourceList(s.StatusSources); err != nil {
+	if err := validSourceList(s.StatusSources, nil); err != nil {
 		return fmt.Errorf("status_sources: %w", err)
 	}
 	return nil
@@ -430,7 +433,15 @@ func (fc *fileConfig) validate() (*Settings, error) {
 	if s.Limits.Categories, err = lim("categories", fc.Limits.Categories, defaultLimitCategories, maxCategories); err != nil {
 		return nil, err
 	}
-	if mb, err = lim("icons_mb", fc.Limits.IconsMB, defaultLimitIconsMB, maxLimitIconsMB); err != nil {
+	// icons_mb above maxLimitIconsMB was accepted before 0.1.0 capped it: clamp with a warning instead of
+	// refusing to start (exports above the cap could not be imported again).
+	iconsMB := fc.Limits.IconsMB
+	if iconsMB != nil && *iconsMB > maxLimitIconsMB {
+		s.Warnings = append(s.Warnings, fmt.Sprintf("limits.icons_mb %d is above the maximum %d; using %d", *iconsMB, maxLimitIconsMB, maxLimitIconsMB))
+		v := maxLimitIconsMB
+		iconsMB = &v
+	}
+	if mb, err = lim("icons_mb", iconsMB, defaultLimitIconsMB, maxLimitIconsMB); err != nil {
 		return nil, err
 	}
 	s.Limits.IconsBytes = int64(mb) << 20

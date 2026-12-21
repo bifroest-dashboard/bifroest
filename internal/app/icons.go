@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -412,16 +413,26 @@ func (d *IconDir) Write(name string, data []byte) error {
 		}
 	}
 	if err := r.Rename(tmp, name); err != nil {
-		return err
+		return notCommitted(name, err)
 	}
 	done = true
-	// make the rename durable before callers reference the icon (links.json is fsynced too)
-	dir, err := r.Open(".")
-	if err != nil {
-		return err
+	// committed: the icon is visible. Make the rename durable before callers reference it (links.json is
+	// fsynced too); a failing sync is reported as committed-but-not-durable, never as "not written".
+	err = nil
+	if testHookPostRename != nil {
+		err = testHookPostRename(filepath.Join(d.path, name))
 	}
-	defer dir.Close()
-	return dir.Sync()
+	if err == nil {
+		var dir *os.File
+		if dir, err = r.Open("."); err == nil {
+			err = dir.Sync()
+			dir.Close()
+		}
+	}
+	if err != nil {
+		return &commitError{path: "icon " + name, committed: true, err: err}
+	}
+	return nil
 }
 
 // Remove deletes one icon (used to roll back icons of a failed import).
@@ -486,7 +497,14 @@ func (d *IconDir) Usage() (int64, error) {
 	}
 	var n int64
 	for _, e := range ents {
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+		info, err := e.Info()
+		if errors.Is(err, os.ErrNotExist) { // removed meanwhile
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if info.Mode().IsRegular() {
 			n += info.Size()
 		}
 	}

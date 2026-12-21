@@ -284,7 +284,7 @@ func (l *IconLibrary) index(ctx context.Context) ([]libEntry, error) {
 		return stale, nil
 	}
 	if err := os.MkdirAll(l.dir, 0o700); err == nil {
-		if werr := atomicWrite(path, b, 0o600); werr != nil {
+		if werr := acceptCommitted(atomicWrite(path, b, 0o600), l.logf); werr != nil {
 			l.logf("icons: library index cache not written: %v", werr)
 		}
 	}
@@ -460,7 +460,7 @@ func (l *IconLibrary) store(slug, ext string, b []byte) {
 	if err := os.MkdirAll(l.iconDir(), 0o700); err != nil {
 		return
 	}
-	if err := atomicWrite(filepath.Join(l.iconDir(), slug+"."+ext), b, 0o600); err != nil {
+	if err := acceptCommitted(atomicWrite(filepath.Join(l.iconDir(), slug+"."+ext), b, 0o600), l.logf); err != nil {
 		l.logf("icons: library cache write failed: %v", err)
 		return
 	}

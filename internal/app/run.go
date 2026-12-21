@@ -39,7 +39,7 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	if _, err := os.Stat(filepath.Join(dir, "owner.json")); err == nil {
 		logger.Printf("warning: %s is a v1 data dir (owner.json); run 'bifroest migrate-v1 -from <copy of it>' into a new data dir", dir)
 	}
-	inst, err := LoadInstance(dir)
+	inst, err := LoadInstance(dir, logger.Printf)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +65,7 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	if a.secrets, err = LoadSecretStore(dir, secS, a.logf); err != nil {
 		return nil, err
 	}
+	a.pruneOrphanSecrets()
 	a.sources = NewSources(a.logf)
 	a.applySources()
 	return a, nil

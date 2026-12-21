@@ -4,6 +4,36 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+
+- **One commit model for every file write.** The rename is the commit point. A failure before it changes
+  nothing. A failure after it (the directory `fsync`) used to be reported as "not written", and rollback code
+  then deleted data the new file already referenced. Now such a change is kept, logged as
+  `saved, but syncing its directory failed`, and memory always follows what is on disk:
+  - A dashboard import no longer deletes the icons of an imported `links.json` that is already visible.
+  - Setting the template no longer deletes the icon generation `instance.json` already points to. The new
+    generation directory and its parent are synced before `instance.json` names it.
+  - Status source changes no longer restore the old secret next to a saved definition. If restoring a secret
+    after a failed definition write also fails, the request answers 500, the failure is logged, and the pollers
+    run what is stored. At start, stored secrets of sources that no longer exist are removed.
+  - `migrate-v1` updates `instance.json` before it moves the user directory into place, and rolls back only
+    steps that are not yet visible. It can no longer end with no user but a migrated status source.
+  - Deleting a user, provisioning a new user and the user list no longer report other file errors (such as
+    permission errors) as "unknown user" or hide them. Icon usage and reload errors are reported or logged.
+- `migrate-v1` refuses an owner `sub` that v2 does not accept at login (1-255 printable ASCII characters, no
+  spaces) before writing anything, instead of creating a user who can never log in. It also refuses to run
+  when `bifroest.yaml` defines a status source with the id `legacy` that would hide the migrated one.
+- Data accepted before the limits added in 0.1.0 no longer stops the server from starting. A status source
+  larger than 128 KiB in `instance.json` is loaded but disabled, logged, and shown to admins with the reason.
+  Changes to other sources keep it, and editing it must make it fit. A `limits.icons_mb` above 45 is clamped to
+  45 with a warning. Writes stay strict.
+- Release workflow: the image is pushed by digest, then signed, attested and verified, and only then tagged
+  `vX.Y.Z`. The tag check asks the registry API, so only a definite "not found" counts as absent and any other
+  error fails the run. A re-run for an existing `vX.Y.Z` resumes only if that digest verifies as signed by this
+  workflow.
+
 ## [0.1.0] - 2026-12-21
 
 First public release: a multi-user rewrite of the original single-user start page.
@@ -77,4 +107,5 @@ First public release: a multi-user rewrite of the original single-user start pag
   vulnerability scan fails when the released image cannot be pulled (it only skips before the first
   release).
 
+[0.1.1]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.1
 [0.1.0]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.0

@@ -5,6 +5,7 @@ package app
 // Instance-level data (instance.json): new-user template, admin-managed status sources, published themes. Author: Capri
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,9 +56,13 @@ type InstanceData struct {
 
 type Instance struct {
 	dir  string
+	logf func(string, ...any)
 	mu   sync.Mutex // serializes writers
 	rmu  sync.RWMutex
 	data InstanceData
+	// oversized: ids of sources larger than maxSourceBytes found on load. They stay stored unchanged (so no
+	// admin data is lost) but are never polled; an update must shrink or delete them.
+	oversized map[string]bool
 }
 
 func (i *Instance) path() string { return filepath.Join(i.dir, "instance.json") }
@@ -75,35 +80,37 @@ func templateIconPath(dir string, t *Template) string {
 // Get returns a copy whose slices must be treated as read-only (Update copies before changing them).
 func (i *Instance) Get() InstanceData { i.rmu.RLock(); defer i.rmu.RUnlock(); return i.data }
 
-func readInstance(dir string) (InstanceData, error) {
+func readInstance(dir string) (InstanceData, map[string]bool, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "instance.json"))
 	if errors.Is(err, os.ErrNotExist) {
-		return InstanceData{}, nil
+		return InstanceData{}, nil, nil
 	}
 	if err != nil {
-		return InstanceData{}, err
+		return InstanceData{}, nil, err
 	}
 	return parseInstance(b)
 }
 
 // parseInstance is the reader's check (size, JSON, validateInstance). The writer runs it on the bytes it is
-// about to write, so whatever was written can be read again at the next start.
-func parseInstance(b []byte) (InstanceData, error) {
-	var d InstanceData
+// about to write, so whatever was written can be read again at the next start. Sources that fail only the
+// per-source size cap are returned in oversized instead of failing the whole file.
+func parseInstance(b []byte) (d InstanceData, oversized map[string]bool, err error) {
 	if len(b) > maxInstanceSize {
-		return d, errInstanceTooLarge
+		return d, nil, errInstanceTooLarge
 	}
 	if err := json.Unmarshal(b, &d); err != nil {
-		return d, fmt.Errorf("instance.json: %w", err)
+		return d, nil, fmt.Errorf("instance.json: %w", err)
 	}
-	if err := validateInstance(&d); err != nil {
-		return d, fmt.Errorf("instance.json: %w", err)
+	oversized = map[string]bool{}
+	if err := validateInstance(&d, oversized); err != nil {
+		return d, nil, fmt.Errorf("instance.json: %w", err)
 	}
-	return d, nil
+	return d, oversized, nil
 }
 
-// validateInstance is the structural check of instance.json (normalizes d in place; only call it on a fresh copy).
-func validateInstance(d *InstanceData) error {
+// validateInstance is the structural check of instance.json (normalizes d in place; only call it on a fresh
+// copy). Oversized sources are collected in oversized (nil = refuse them).
+func validateInstance(d *InstanceData, oversized map[string]bool) error {
 	if d.Template != nil {
 		c := Config{Version: 1, Categories: d.Template.Categories, Links: d.Template.Links}
 		if err := c.Validate(); err != nil {
@@ -119,7 +126,7 @@ func validateInstance(d *InstanceData) error {
 	if d.LegacyKuma != nil && !d.LegacyKuma.Valid() {
 		return errors.New("invalid legacy_kuma")
 	}
-	if err := validSourceList(d.StatusSources); err != nil {
+	if err := validSourceList(d.StatusSources, oversized); err != nil {
 		return err
 	}
 	return validInstanceThemes(d.Themes, d.DefaultTheme)
@@ -127,24 +134,55 @@ func validateInstance(d *InstanceData) error {
 
 // encodeInstance encodes d and parses the result exactly like the reader; it returns the bytes and the
 // parsed data (what the next start will see). Too large = errInstanceTooLarge (a translatable userError).
-func encodeInstance(d *InstanceData) ([]byte, InstanceData, error) {
+// Writes stay strict: an oversized source is only accepted if it is one loaded as oversized (prev) and left
+// exactly as it was.
+func encodeInstance(d *InstanceData, prev *InstanceData, prevOversized map[string]bool) ([]byte, InstanceData, map[string]bool, error) {
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
-		return nil, InstanceData{}, err
+		return nil, InstanceData{}, nil, err
 	}
 	b = append(b, '\n')
-	nd, err := parseInstance(b)
+	nd, oversized, err := parseInstance(b)
+	if err == nil {
+		for id := range oversized {
+			if !prevOversized[id] || !sameSource(prev, &nd, id) {
+				err = fmt.Errorf("status source %q: %w (max %d KiB)", clip(id, 48), errSourceTooLarge, maxSourceBytes>>10)
+				break
+			}
+		}
+	}
 	var ue *userError
 	if err != nil && !errors.As(err, &ue) {
 		err = uerr("srv.instance_invalid", "msg", err.Error())
 	}
 	if err != nil {
-		return nil, InstanceData{}, err
+		return nil, InstanceData{}, nil, err
 	}
-	return b, nd, nil
+	return b, nd, oversized, nil
 }
 
-func validSourceList(list []SourceConfig) error {
+// sameSource reports whether source id is identical in a and b.
+func sameSource(a, b *InstanceData, id string) bool {
+	if a == nil {
+		return false
+	}
+	var x, y []byte
+	for _, c := range a.StatusSources {
+		if c.ID == id {
+			x, _ = json.Marshal(c)
+		}
+	}
+	for _, c := range b.StatusSources {
+		if c.ID == id {
+			y, _ = json.Marshal(c)
+		}
+	}
+	return x != nil && bytes.Equal(x, y)
+}
+
+// validSourceList checks a source list. With oversized != nil a source failing only the size cap is kept
+// and recorded there (instance.json load and write checks); with nil it is an error (bifroest.yaml).
+func validSourceList(list []SourceConfig, oversized map[string]bool) error {
 	if len(list) > maxSources {
 		return fmt.Errorf("too many status sources (max %d)", maxSources)
 	}
@@ -152,7 +190,11 @@ func validSourceList(list []SourceConfig) error {
 	for i := range list {
 		list[i].normalize()
 		if err := list[i].Validate(); err != nil {
-			return fmt.Errorf("status source %q: %w", clip(list[i].ID, 48), err)
+			if oversized != nil && errors.Is(err, errSourceTooLarge) && idRe.MatchString(list[i].ID) {
+				oversized[list[i].ID] = true
+			} else {
+				return fmt.Errorf("status source %q: %w", clip(list[i].ID, 48), err)
+			}
 		}
 		if ids[list[i].ID] {
 			return fmt.Errorf("duplicate status source id %q", list[i].ID)
@@ -194,12 +236,29 @@ func (i *Instance) MigrateLegacy(adminGroup string) (bool, error) {
 	})
 }
 
-func LoadInstance(dir string) (*Instance, error) {
-	d, err := readInstance(dir)
+// LoadInstance reads instance.json. Sources stored before the size cap existed are kept but disabled (logged
+// here, shown to admins), so an upgrade never refuses to start over them.
+func LoadInstance(dir string, logf func(string, ...any)) (*Instance, error) {
+	if logf == nil {
+		logf = defaultLogf
+	}
+	d, oversized, err := readInstance(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Instance{dir: dir, data: d}, nil
+	for _, c := range d.StatusSources {
+		if oversized[c.ID] {
+			logf("status: source %q in instance.json is larger than %d KiB; it is disabled until an admin shrinks or deletes it", c.ID, maxSourceBytes>>10)
+		}
+	}
+	return &Instance{dir: dir, logf: logf, data: d, oversized: oversized}, nil
+}
+
+// Oversized reports whether source id was loaded above the size cap (disabled, see LoadInstance).
+func (i *Instance) Oversized(id string) bool {
+	i.rmu.RLock()
+	defer i.rmu.RUnlock()
+	return i.oversized[id]
 }
 
 // Update applies fn to a copy and writes instance.json atomically (0600).
@@ -216,7 +275,11 @@ func (i *Instance) updateLocked(fn func(*InstanceData) error) error {
 	if err := fn(&d); err != nil {
 		return err
 	}
-	b, nd, err := encodeInstance(&d)
+	prev := i.Get()
+	i.rmu.RLock()
+	prevOversized := i.oversized
+	i.rmu.RUnlock()
+	b, nd, oversized, err := encodeInstance(&d, &prev, prevOversized)
 	if err != nil {
 		return err
 	}
@@ -225,14 +288,16 @@ func (i *Instance) updateLocked(fn func(*InstanceData) error) error {
 	}
 	if testHookInstanceWrite != nil {
 		if err := testHookInstanceWrite(); err != nil {
-			return err
+			return notCommitted(i.path(), err)
 		}
 	}
-	if err := atomicWrite(i.path(), b, 0o600); err != nil {
+	// not committed: disk and memory keep the previous state. Committed (also if not durable): memory
+	// follows the disk, the caller sees success.
+	if err := acceptCommitted(atomicWrite(i.path(), b, 0o600), i.logf); err != nil {
 		return err
 	}
 	i.rmu.Lock()
-	i.data = nd
+	i.data, i.oversized = nd, oversized
 	i.rmu.Unlock()
 	return nil
 }
@@ -279,7 +344,14 @@ func (i *Instance) SetTemplate(c *Config, src *IconDir, by string, now time.Time
 	if err := copyIcons(src, stageDir, referencedIcons(c)); err != nil {
 		return err
 	}
+	// the generation (its files and its own entry in template/) is durable before instance.json names it
 	if err := syncDir(stage); err != nil {
+		return err
+	}
+	if err := syncDir(tplDir); err != nil {
+		return err
+	}
+	if err := syncDir(i.dir); err != nil { // template/ itself may be new
 		return err
 	}
 	links := make([]Link, len(c.Links))
@@ -290,6 +362,8 @@ func (i *Instance) SetTemplate(c *Config, src *IconDir, by string, now time.Time
 		}
 	}
 	t.Categories, t.Links, t.Updated, t.By = append([]Category{}, c.Categories...), links, now.UTC().Truncate(time.Second), by
+	// updateLocked fails only if instance.json was not replaced; once it names the new generation (durable or
+	// not) the generation must stay
 	if err := i.updateLocked(func(d *InstanceData) error { d.Template = t; return nil }); err != nil {
 		return err
 	}
@@ -303,12 +377,15 @@ func (i *Instance) pruneTemplateDirs(keep string) {
 	tplDir := filepath.Join(i.dir, "template")
 	ents, err := os.ReadDir(tplDir)
 	if err != nil {
+		i.logf("template: listing old icon directories failed: %v", err)
 		return
 	}
 	for _, e := range ents {
 		p := filepath.Join(tplDir, e.Name())
 		if e.IsDir() && p != keep && (e.Name() == "icons" || strings.HasPrefix(e.Name(), "icons-") || strings.HasPrefix(e.Name(), ".icons-")) {
-			os.RemoveAll(p)
+			if err := os.RemoveAll(p); err != nil {
+				i.logf("template: removing old icon directory %s failed: %v", e.Name(), err)
+			}
 		}
 	}
 }
@@ -319,5 +396,9 @@ func (i *Instance) ClearTemplate() error {
 	if err := i.updateLocked(func(d *InstanceData) error { d.Template = nil; return nil }); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(i.dir, "template"))
+	// committed: leftovers are harmless (pruned by the next SetTemplate), so a failing removal is only logged
+	if err := os.RemoveAll(filepath.Join(i.dir, "template")); err != nil {
+		i.logf("template: removing the icon directories failed: %v", err)
+	}
+	return nil
 }

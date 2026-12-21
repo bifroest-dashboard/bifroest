@@ -149,8 +149,9 @@ func parseImport(body []byte, version int) (*Config, map[string][]byte, error) {
 
 // importDashboard stores the imported dashboard and the icons it references as one step under the user's meta
 // lock (the store lock is only taken inside, so the lock order meta -> store holds). The version is checked
-// before any icon is written; icons this import created are removed again if the save fails, so a rejected
-// import never leaves files counting against the quota.
+// before any icon is written. Store.Save fails only if links.json was not replaced (commit model, commit.go;
+// a visible but not durable save counts as saved), so the icons this import created are removed exactly when
+// no visible dashboard references them, and a rejected import never leaves files counting against the quota.
 func importDashboard(u *User, c *Config, icons map[string][]byte, quota int64, ifMatch string) (string, error) {
 	u.lock.Lock()
 	defer u.lock.Unlock()
@@ -164,10 +165,15 @@ func importDashboard(u *User, c *Config, icons map[string][]byte, quota int64, i
 			return etag, nil
 		}
 	}
+	var failed []string
 	for _, n := range created {
 		if rerr := u.Icons.Remove(n); rerr != nil {
-			return "", fmt.Errorf("%w (cleanup of icon %s failed: %v)", err, n, rerr)
+			u.Store.logf("import: removing icon %s of the failed import failed: %v", n, rerr)
+			failed = append(failed, n)
 		}
+	}
+	if len(failed) > 0 { // unreferenced leftovers only cost quota; reported as a server error, never as 422
+		return "", fmt.Errorf("import not saved (%v); %d unreferenced icon(s) could not be removed", err, len(failed))
 	}
 	return "", err
 }

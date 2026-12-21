@@ -242,6 +242,7 @@
   "srv.source_exists": "A source with this ID already exists.",
   "srv.source_id_change": "The ID of a source cannot be changed.",
   "srv.source_invalid": "Invalid source: {msg}",
+  "srv.source_oversized": "Stored before the size limit: larger than {max} KiB, so it is disabled. Shorten it (fewer targets or rules) or delete it.",
   "srv.source_locked": "This source is defined in bifroest.yaml and is read-only here.",
   "srv.source_order": "Invalid order.",
   "srv.source_secret": "Invalid secret.",

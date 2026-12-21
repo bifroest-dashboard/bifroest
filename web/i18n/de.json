@@ -242,6 +242,7 @@
   "srv.source_exists": "Eine Quelle mit dieser ID gibt es schon.",
   "srv.source_id_change": "Die ID einer Quelle kann nicht geändert werden.",
   "srv.source_invalid": "Ungültige Quelle: {msg}",
+  "srv.source_oversized": "Vor der Größengrenze gespeichert: größer als {max} KiB und daher deaktiviert. Bitte kürzen (weniger Ziele oder Regeln) oder löschen.",
   "srv.source_locked": "Diese Quelle steht in bifroest.yaml und ist hier nur lesbar.",
   "srv.source_order": "Ungültige Reihenfolge.",
   "srv.source_secret": "Ungültiges Secret.",

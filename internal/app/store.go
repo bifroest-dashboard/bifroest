@@ -23,10 +23,9 @@ import (
 const keepBackups = 20
 
 var (
-	ErrConflict       = errors.New("config changed meanwhile")
-	backupNameRe      = regexp.MustCompile(`^links-\d{8}-\d{6}(-\d+)?-v\d+\.json$`)
-	errBadBackup      = errors.New("unknown backup")
-	testHookPreRename func() error // tests: simulate a crash between tmp write and rename
+	ErrConflict  = errors.New("config changed meanwhile")
+	backupNameRe = regexp.MustCompile(`^links-\d{8}-\d{6}(-\d+)?-v\d+\.json$`)
+	errBadBackup = errors.New("unknown backup")
 )
 
 type Store struct {
@@ -126,6 +125,9 @@ func (s *Store) Reload() {
 	defer s.mu.Unlock()
 	st, err := os.Stat(s.path())
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			s.logf("config: reload: %v", err)
+		}
 		return
 	}
 	s.rmu.RLock()
@@ -136,6 +138,7 @@ func (s *Store) Reload() {
 	}
 	b, err := os.ReadFile(s.path())
 	if err != nil {
+		s.logf("config: reload: %v", err)
 		return
 	}
 	c, err := ParseConfig(b)
@@ -191,56 +194,20 @@ func (s *Store) writeLocked(c *Config, backup bool) error {
 			return fmt.Errorf("backup: %w", err)
 		}
 	}
-	if err := atomicWrite(s.path(), data, 0o600); err != nil {
-		return err
+	if err := acceptCommitted(atomicWrite(s.path(), data, 0o600), s.logf); err != nil {
+		return err // not committed: disk and memory keep the previous version
 	}
+	// committed: memory follows the disk. Without a stat the next Reload re-reads the file (same content).
 	st, err := os.Stat(s.path())
 	if err != nil {
-		return err
+		s.logf("config: stat after save failed: %v", err)
+		st = nil
+		s.rmu.Lock()
+		s.mtime, s.size = time.Time{}, -1
+		s.rmu.Unlock()
 	}
 	s.set(c, etagOf(data), st)
 	return nil
-}
-
-func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	ok := false
-	defer func() {
-		if !ok {
-			os.Remove(tmp)
-		}
-	}()
-	if err = f.Chmod(mode); err == nil {
-		if _, err = f.Write(data); err == nil {
-			err = f.Sync()
-		}
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if testHookPreRename != nil {
-		if err := testHookPreRename(); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	ok = true
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
 
 func (s *Store) backupLocked() error {
@@ -273,7 +240,7 @@ func (s *Store) backupLocked() error {
 		}
 		name = fmt.Sprintf("links-%s-%d-v%d.json", stamp, i, ver)
 	}
-	if err := atomicWrite(filepath.Join(s.backupDir(), name), b, 0o600); err != nil {
+	if err := acceptCommitted(atomicWrite(filepath.Join(s.backupDir(), name), b, 0o600), s.logf); err != nil {
 		return err
 	}
 	return s.pruneLocked()

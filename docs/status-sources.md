@@ -51,7 +51,10 @@ YAML sources come first, followed by UI sources in the order set with **↑**/**
 Together, both kinds allow at most **50 sources**. One source may take at most 128 KiB as stored in
 `instance.json` (for example 100 `http` targets with URLs of about 1000 characters); larger sources are
 refused with "source too large". The server checks every change against the same limits it applies when it
-reads `instance.json` at start, so an accepted change never keeps Bifröst from starting.
+reads `instance.json` at start, so an accepted change never keeps Bifröst from starting. A larger source
+stored before this limit existed is still loaded, but it is disabled: Bifröst logs it at start, and the admin
+list shows why. Other changes keep it as it is. Shorten it (fewer targets or rules) or delete it to clear the
+error.
 
 A YAML example (the full annotated file is [../examples/bifroest.yaml](../examples/bifroest.yaml)):
 

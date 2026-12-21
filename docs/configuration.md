@@ -110,7 +110,10 @@ Per-user quotas.
 
 A single icon is limited to 512 KiB, and a dashboard file to 1 MiB, independent of these quotas. The
 `icons_mb` maximum makes sure an export (icons are base64-encoded, about 4/3 of their size) always fits the
-64 MiB import limit, so every user can re-import their own export.
+64 MiB import limit, so every user can re-import their own export. A configured `icons_mb` above 45 (accepted
+by versions before 0.1.0) does not stop the server: it is clamped to 45 and logged at start as
+`warning: config: limits.icons_mb … is above the maximum 45; using 45`. Set it to 45 or less to silence the
+warning. Values below 1 are still refused.
 
 ### `icons`
 
@@ -187,7 +190,9 @@ The container's entrypoint is `/bifroest`, so these arguments go directly after 
 
 `server.data_dir` (default `/config`, the image's volume) holds all state. Bifröst creates everything on
 first use. Directories are created with mode `0700` and files with `0600`. Files are written atomically
-(temporary file, fsync, rename). The image runs as UID/GID `10001`, so a bind-mounted directory must be
+(temporary file, fsync, rename, fsync of the directory). If only the final directory fsync fails, the change is
+already visible and stays in effect; Bifröst logs `warning: … saved, but syncing its directory failed` because
+it may not survive a power failure. Check the storage if this line appears. The image runs as UID/GID `10001`, so a bind-mounted directory must be
 writable by that user:
 
 ```sh

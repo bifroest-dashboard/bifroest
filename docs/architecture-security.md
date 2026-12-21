@@ -287,6 +287,11 @@ Icon uploads (multipart or fetched) and icons in imports go through the same val
 
 - All writes are atomic: temporary file in the same directory, `fsync`, `rename`, then `fsync` of the
   directory. A crash leaves either the old or the new file.
+- The `rename` is the commit point. A failure before it changes nothing, and multi-file changes roll back the
+  steps already done. A failure after it (directory `fsync`) leaves the new state visible: it is kept and
+  logged as not confirmed durable, and nothing it references is rolled back. Memory always follows what is on
+  disk. Multi-file changes are ordered so that a crash between two writes leaves a usable state: an orphan
+  source secret is removed at the next start, and a source whose secret is missing shows `secret_set: false`.
 - New user directories are built under a temporary name and renamed into place, so a half-provisioned user
   is never visible.
 - Source secrets are write-only through the API: responses only report `secret_set`, and secrets are never

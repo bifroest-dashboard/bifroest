@@ -59,6 +59,9 @@ func loadSettings(logger *log.Logger) *app.Settings {
 		logger.Printf("fatal: %v", err)
 		os.Exit(2)
 	}
+	for _, w := range set.Warnings {
+		logger.Printf("warning: config: %s", w)
+	}
 	return set
 }
 

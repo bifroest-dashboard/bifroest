@@ -119,7 +119,8 @@ func (u *User) storeIconLocked(name string, data []byte, quota int64) (created b
 	if quota > 0 && used+int64(len(data)) > quota {
 		return false, errIconCap
 	}
-	if err := u.Icons.Write(name, data); err != nil {
+	// a committed-but-not-durable icon is visible and may be referenced: it counts as created
+	if err := acceptCommitted(u.Icons.Write(name, data), u.Store.logf); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -183,12 +184,13 @@ func readProfile(dir string) (Profile, error) {
 	return p, nil
 }
 
-func writeProfile(dir string, p Profile) error {
+// writeProfile writes profile.json; a committed-but-not-durable write counts as written (logged).
+func writeProfile(dir string, p Profile, logf func(string, ...any)) error {
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(dir, "profile.json"), append(b, '\n'), 0o600)
+	return acceptCommitted(atomicWrite(filepath.Join(dir, "profile.json"), append(b, '\n'), 0o600), logf)
 }
 
 func (m *Users) userLogf(uid string) func(string, ...any) {
@@ -199,8 +201,11 @@ func (m *Users) userLogf(uid string) func(string, ...any) {
 func (m *Users) open(uid string) (*User, error) {
 	dir := m.userDir(uid)
 	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() {
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !st.IsDir()) {
 		return nil, ErrNoUser
+	}
+	if err != nil {
+		return nil, err
 	}
 	p, err := readProfile(dir)
 	if err != nil {
@@ -316,7 +321,7 @@ func (m *Users) Login(uid, username, name string, admin bool) (*User, error) {
 	if p.Incarnation == "" { // profile from before incarnations: its sessions were never bound, start fresh
 		p.Incarnation = newIncarnation()
 	}
-	if err := writeProfile(dir, p); err != nil {
+	if err := writeProfile(dir, p, m.logf); err != nil {
 		return nil, err
 	}
 	u, err := m.loadLocked(uid)
@@ -366,26 +371,22 @@ func (m *Users) provisionLocked(uid string, p Profile) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(filepath.Join(tmp, "links.json"), data, 0o600); err != nil {
+	if err := acceptCommitted(atomicWrite(filepath.Join(tmp, "links.json"), data, 0o600), m.logf); err != nil {
 		return err
 	}
-	if err := writeProfile(tmp, p); err != nil {
+	if err := writeProfile(tmp, p, m.logf); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, m.userDir(uid)); err != nil {
+	if err := syncDir(tmp); err != nil {
+		return err
+	}
+	// commit point: the user is visible from here on, a failing directory sync only means "not durable"
+	err = commitRename(tmp, m.userDir(uid))
+	if errors.Is(err, errNotCommitted) {
 		return err
 	}
 	ok = true
-	return syncDir(m.usersDir())
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return acceptCommitted(err, m.logf)
 }
 
 func referencedIcons(c *Config) map[string]bool {
@@ -412,13 +413,17 @@ func copyIcons(src, dst *IconDir, names map[string]bool) error {
 			continue
 		}
 		b, err := src.Read(n)
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) { // removed meanwhile
 			continue
+		}
+		if err != nil {
+			return fmt.Errorf("icon %s: %w", n, err)
 		}
 		if _, err := SniffIcon(b); err != nil {
 			continue
 		}
-		if err := dst.Write(n, b); err != nil {
+		// destinations are staging directories synced as a whole before they are committed
+		if err := dst.Write(n, b); err != nil && !errors.Is(err, errCommittedNotDurable) {
 			return err
 		}
 	}
@@ -434,15 +439,15 @@ func (m *Users) UpdateProfile(uid string, fn func(*Profile)) (Profile, error) {
 	l.Lock()
 	defer l.Unlock()
 	dir := m.userDir(uid)
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return Profile{}, ErrNoUser
+	if err := isUserDir(dir); err != nil {
+		return Profile{}, err
 	}
 	p, err := readProfile(dir)
 	if err != nil {
 		return p, err
 	}
 	fn(&p)
-	if err := writeProfile(dir, p); err != nil {
+	if err := writeProfile(dir, p, m.logf); err != nil {
 		return p, err
 	}
 	m.mu.Lock()
@@ -468,8 +473,8 @@ func (m *Users) Delete(uid string) (string, error) {
 	l.Lock()
 	defer l.Unlock()
 	dir := m.userDir(uid)
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return "", ErrNoUser
+	if err := isUserDir(dir); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(m.trashDir(), 0o700); err != nil {
 		return "", err
@@ -494,8 +499,24 @@ func (m *Users) Delete(uid string) (string, error) {
 	if err := os.Rename(dir, filepath.Join(m.trashDir(), name)); err != nil {
 		return "", err
 	}
-	_ = syncDir(m.usersDir())
+	// committed: the user is gone from users/ (a failing sync is logged, the move stands)
+	acceptCommitted(syncDirAfterCommit(m.usersDir(), dir), m.logf)
+	acceptCommitted(syncDirAfterCommit(m.trashDir(), filepath.Join(m.trashDir(), name)), m.logf)
 	return name, nil
+}
+
+// isUserDir: nil for an existing user directory, ErrNoUser if there is none, any other error as is.
+func isUserDir(dir string) error {
+	st, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return ErrNoUser
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return ErrNoUser
+	}
+	return nil
 }
 
 // PurgeTrash removes trash entries older than trashKeep (by the timestamp in their name).
@@ -557,6 +578,9 @@ func (m *Users) List() ([]UserInfo, error) {
 		dir := m.userDir(e.Name())
 		p, err := readProfile(dir)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				m.logf("users: %s skipped in the user list: %v", e.Name(), err)
+			}
 			continue
 		}
 		ui := UserInfo{UID: e.Name(), Username: p.Username, Name: p.Name, Created: p.Created, LastLogin: p.LastLogin, Admin: p.LastAdmin}
@@ -565,7 +589,9 @@ func (m *Users) List() ([]UserInfo, error) {
 				ui.Links = len(c.Links)
 			}
 		}
-		ui.IconBytes, _ = (&IconDir{path: filepath.Join(dir, "icons")}).Usage()
+		if ui.IconBytes, err = (&IconDir{path: filepath.Join(dir, "icons")}).Usage(); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.logf("users: icon usage of %s: %v", e.Name(), err)
+		}
 		out = append(out, ui)
 	}
 	sort.Slice(out, func(i, j int) bool {

@@ -119,7 +119,7 @@ func LoadOrCreateKey(path string) ([]byte, error) {
 		return nil, err
 	}
 	k := []byte(randToken(48))
-	if err := atomicWrite(path, k, 0o600); err != nil {
+	if err := acceptCommitted(atomicWrite(path, k, 0o600), nil); err != nil {
 		return nil, err
 	}
 	return k, nil

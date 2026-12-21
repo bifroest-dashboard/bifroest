@@ -242,7 +242,7 @@ func TestInstanceTooLargeRejectedBeforeWrite(t *testing.T) {
 		default:
 			t.Fatalf("create %d -> %d %s", i, w.Code, w.Body.String())
 		}
-		if _, err := LoadInstance(e.dir); err != nil {
+		if _, err := LoadInstance(e.dir, nil); err != nil {
 			t.Fatalf("instance.json unreadable after step %d: %v", i, err)
 		}
 	}
@@ -360,7 +360,7 @@ func TestImportFailureLeavesNoIcons(t *testing.T) {
 	}
 	noIcons("409")
 	d := e.dashboard(sb)
-	testHookPreRename = func() error { return errInjected } // links.json (backup) write fails after the icons
+	testHookPreRename = func(string) error { return errInjected } // links.json (backup) write fails after the icons
 	t.Cleanup(func() { testHookPreRename = nil })
 	if w := e.do("POST", "/api/import", strings.NewReader(exp), mutHdr(tb, "If-Match", d.Etag), sb); w.Code != 500 {
 		t.Fatalf("failing save -> %d", w.Code)
@@ -397,14 +397,16 @@ func TestIconsQuotaAlwaysImportable(t *testing.T) {
 			t.Fatalf("icons_mb %d: import limit %d clipped by the cap (formula %d)", mb, got, want)
 		}
 	}
+	// above the cap: clamped with a warning (R2-05), never used as is
 	for _, v := range []string{"46", "1024"} {
-		if _, err := LoadSettings(writeCfg(t, minimalYAML), true, func(k string) string {
+		set, err := LoadSettings(writeCfg(t, minimalYAML), true, func(k string) string {
 			if k == "BIFROEST_LIMITS_ICONS_MB" {
 				return v
 			}
 			return ""
-		}); err == nil {
-			t.Fatalf("icons_mb %s accepted although its export could not be imported", v)
+		})
+		if err != nil || set.Limits.IconsBytes != maxLimitIconsMB<<20 || len(set.Warnings) != 1 {
+			t.Fatalf("icons_mb %s: err %v, limit %d, warnings %q", v, err, set.Limits.IconsBytes>>20, set.Warnings)
 		}
 	}
 }
@@ -470,7 +472,7 @@ func TestExportImportNearQuota(t *testing.T) {
 func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 	nop := func(string, ...any) {}
 	t.Cleanup(func() { testHookMigrateSwap, testHookInstanceWrite = nil, nil })
-	// 1) failure right before the swap: instance.json untouched
+	// 1) failure right before the swap (instance.json already has the source): instance.json is rolled back
 	set := testSettings("https://idp.example.com")
 	set.DataDir = t.TempDir()
 	src, _ := writeV1Dir(t)
@@ -479,8 +481,11 @@ func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 		t.Fatal("swap failure not reported")
 	}
 	testHookMigrateSwap = nil
-	if _, err := os.Stat(filepath.Join(set.DataDir, "instance.json")); err == nil {
-		t.Fatal("instance.json changed although the user swap failed")
+	if inst, err := LoadInstance(set.DataDir, nil); err != nil || len(inst.Get().StatusSources) != 0 {
+		t.Fatalf("instance.json keeps the source although the user swap failed: %v", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(set.DataDir, "users")); len(ents) != 0 {
+		t.Fatalf("users dir has %d entries after a failed swap", len(ents))
 	}
 	// 2) instance.json write fails after the swap: the swap is rolled back (old user back, no new one)
 	res, err := MigrateV1(&set, src, false, nop)
@@ -511,7 +516,7 @@ func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 	// 3) no room for the source "legacy": refused before anything is written
 	set2 := testSettings("https://idp.example.com")
 	set2.DataDir = t.TempDir()
-	inst, _ := LoadInstance(set2.DataDir)
+	inst, _ := LoadInstance(set2.DataDir, nil)
 	if err := inst.Update(func(d *InstanceData) error {
 		for i := 0; i < maxSources; i++ {
 			d.StatusSources = append(d.StatusSources, SourceConfig{ID: fmt.Sprintf("k%d", i), Type: srcKumaPage, Name: "K",
@@ -531,7 +536,7 @@ func TestMigrateV1InstanceAfterSwap(t *testing.T) {
 	if !bytes.Equal(full, mustRead(t, filepath.Join(set2.DataDir, "instance.json"))) {
 		t.Fatal("refused migration changed instance.json")
 	}
-	if _, err := LoadInstance(set2.DataDir); err != nil {
+	if _, err := LoadInstance(set2.DataDir, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -594,7 +599,7 @@ func TestSetTemplateFailureKeepsOldTemplate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.app.inst.iconPath(), ic.Icon)); err != nil {
 		t.Fatal("new template icon missing")
 	}
-	if _, err := LoadInstance(e.dir); err != nil {
+	if _, err := LoadInstance(e.dir, nil); err != nil {
 		t.Fatal(err)
 	}
 }

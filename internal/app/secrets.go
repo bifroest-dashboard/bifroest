@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 )
 
@@ -25,6 +26,7 @@ type secretFile struct {
 type SecretStore struct {
 	path string
 	seal *Sealer
+	logf func(string, ...any)
 	mu   sync.Mutex
 	vals map[string]string
 }
@@ -43,7 +45,7 @@ func sealHash(s string) string {
 // LoadSecretStore reads instance-secrets.json; entries that cannot be opened (e.g. a new session key) are
 // dropped with a log line, so the admin can enter them again.
 func LoadSecretStore(dir string, s *Sealer, logf func(string, ...any)) (*SecretStore, error) {
-	st := &SecretStore{path: filepath.Join(dir, "instance-secrets.json"), seal: s, vals: map[string]string{}}
+	st := &SecretStore{path: filepath.Join(dir, "instance-secrets.json"), seal: s, logf: logf, vals: map[string]string{}}
 	b, err := os.ReadFile(st.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
@@ -72,7 +74,8 @@ func LoadSecretStore(dir string, s *Sealer, logf func(string, ...any)) (*SecretS
 func (s *SecretStore) Get(id string) string { s.mu.Lock(); defer s.mu.Unlock(); return s.vals[id] }
 func (s *SecretStore) Has(id string) bool   { return s.Get(id) != "" }
 
-// Set stores (or with v == "" removes) the secret of one source and rewrites the file (0600).
+// Set stores (or with v == "" removes) the secret of one source and rewrites the file (0600). The in-memory
+// value changes exactly when the file does (a committed-but-not-durable write counts as written).
 func (s *SecretStore) Set(id, v string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -85,6 +88,31 @@ func (s *SecretStore) Set(id, v string) error {
 	} else {
 		next[id] = v
 	}
+	return s.writeLocked(next)
+}
+
+// PruneExcept removes the secrets of sources that no longer exist (left behind by an interrupted create or
+// delete) and returns their ids. Such secrets are never used: a new source with the same id starts without one.
+func (s *SecretStore) PruneExcept(known map[string]bool) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := make(map[string]string, len(s.vals))
+	var gone []string
+	for k, x := range s.vals {
+		if known[k] {
+			next[k] = x
+		} else {
+			gone = append(gone, k)
+		}
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	sort.Strings(gone)
+	return gone, s.writeLocked(next)
+}
+
+func (s *SecretStore) writeLocked(next map[string]string) error {
 	f := secretFile{Version: 1, Sources: map[string]string{}}
 	for k, x := range next {
 		sealed, err := s.seal.Seal(x, secretAAD(k))
@@ -100,7 +128,7 @@ func (s *SecretStore) Set(id, v string) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	if err := atomicWrite(s.path, append(b, '\n'), 0o600); err != nil {
+	if err := acceptCommitted(atomicWrite(s.path, append(b, '\n'), 0o600), s.logf); err != nil {
 		return err
 	}
 	s.vals = next

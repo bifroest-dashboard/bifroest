@@ -90,7 +90,7 @@ func (u *UIStore) Set(p UIPrefs) error {
 	b, _ := json.MarshalIndent(p, "", "  ")
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return atomicWrite(u.path, append(b, '\n'), 0o600)
+	return acceptCommitted(atomicWrite(u.path, append(b, '\n'), 0o600), u.logf)
 }
 
 const indexBodyMarker = `<body class="bg-circuit">`
