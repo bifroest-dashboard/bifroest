@@ -130,6 +130,14 @@ carries no admin flag. Admin status is evaluated from the groups at each login.
 
 ## After the migration
 
+`migrate-v1` first moves the secrets of a 0.1.0 `instance-secrets.json` into `instance.json` (as every start
+of 0.1.1 does), so the status source `legacy` it creates never inherits a stored secret. The old file is
+removed by a later start of Bifröst.
+
+If `instance.json` was written but syncing the data directory fails, `migrate-v1` stops before moving the user
+into place, removes the status source again (best effort) and asks you to run it again.
+
+
 1. Start v2 and log in as the v1 owner. The log shows `auth: login ok user="…" uid=<uid>`, and the uid
    should match the one printed by `migrate-v1`.
 2. Check the dashboard, icons and the version list (backups).

@@ -12,8 +12,11 @@
 # checked-out tag, so rebuilding an old tag works; the build context is that tag's checkout only.
 # A manual rebuild publishes the new image as vX.Y.Z-rebuild.<run number> and never touches vX.Y.Z. X.Y and
 # latest are moved last, only if the release is still the highest one at that moment (re-checked against the
-# remote tags), and only forward: builds are ordered by (X.Y.Z, rebuild number; plain vX.Y.Z = 0) and a shared
-# tag that already names an equal or newer build is left alone.
+# remote tags), and only forward: builds are ordered numerically by (X, Y, Z, rebuild number; plain vX.Y.Z = 0;
+# every component at most 9 digits) and a shared tag that already names an equal or newer build is left alone.
+# A shared tag whose current digest is not one of the release builds is never moved: the step fails and asks
+# for a manual decision. The GitHub release (notes, digest assets) is only written by the newest build of its
+# version, so an older build finishing late never replaces the notes of a newer rebuild.
 name: Release
 
 on:
@@ -61,8 +64,14 @@ jobs:
         run: |
           tag="$REF_NAME"
           if [ "$EVENT" = "workflow_dispatch" ]; then tag="$INPUT_TAG"; fi
-          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::not a release tag (expected vX.Y.Z)"
+          # at most 9 digits per component, so every version compares numerically in shell arithmetic
+          if ! [[ "$tag" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]; then
+            echo "::error::not a release tag (expected vX.Y.Z, at most 9 digits per number)"
+            exit 1
+          fi
+          minor="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          if ! [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]]; then
+            echo "::error::run number ${GITHUB_RUN_NUMBER} cannot be a rebuild number"
             exit 1
           fi
           # keyless signer identity of this run: the tag push itself, or a manual rebuild from main
@@ -77,7 +86,7 @@ jobs:
             echo "image_tag=$image_tag"
             echo "signer_identity=https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${signer_ref}"
             echo "version=${tag#v}"
-            echo "minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            echo "minor=${minor}"
           } >> "$GITHUB_OUTPUT"
 
       # Registry helpers live in this workflow (not in the repo): an older tag's checkout may not have them.
@@ -169,14 +178,30 @@ jobs:
               esac
             done
             printf '%s' "$all" |
-              { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rebuild\.[1-9][0-9]*)?$' || true; }
+              { grep -E '^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-rebuild\.[1-9][0-9]{0,8})?$' || true; }
           }
 
-          # build_key TAG: sortable key of a release build (X.Y.Z, rebuild number; plain vX.Y.Z = rebuild 0)
-          build_key() {
-            [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-rebuild\.([0-9]+))?$ ]] || return 1
-            printf '%010d.%010d.%010d.%010d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" \
-              "$((10#${BASH_REMATCH[3]}))" "$((10#${BASH_REMATCH[5]:-0}))"
+          # build_parts TAG: prints "X Y Z N" of a release build (plain vX.Y.Z = rebuild 0); status 1 if TAG is
+          # not a release build tag (at most 9 digits per number, no leading zeros)
+          build_parts() {
+            [[ "$1" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-rebuild\.([1-9][0-9]{0,8}))?$ ]] || return 1
+            echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[5]:-0}"
+          }
+
+          # build_newer A B: status 0 if build A is newer than build B (numeric, per component), 1 if not,
+          # 2 if either is not a release build tag
+          build_newer() {
+            local pa pb i
+            local -a a b
+            pa="$(build_parts "$1")" || return 2
+            pb="$(build_parts "$2")" || return 2
+            read -r -a a <<< "$pa"
+            read -r -a b <<< "$pb"
+            for i in 0 1 2 3; do
+              if (( a[i] > b[i] )); then return 0; fi
+              if (( a[i] < b[i] )); then return 1; fi
+            done
+            return 1
           }
           EOF
 
@@ -380,6 +405,7 @@ jobs:
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Move shared tags (X.Y, latest) if still the highest release
+        id: shared
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
@@ -392,37 +418,54 @@ jobs:
           # shellcheck source=/dev/null
           source "$RUNNER_TEMP/registry.sh"
 
-          # builds in the registry that are newer than this one (e.g. a later rebuild of the same version)
-          own_key="$(build_key "$IMAGE_TAG")"
+          # every release build in the registry with its digest: what a shared tag names is identified by it
           all_builds="$(release_tags)"
-          newer=()
+          declare -A build_digest=()
+          superseded=""
           while IFS= read -r t; do
             [ -n "$t" ] || continue
-            key="$(build_key "$t")"
-            if [[ "$key" > "$own_key" ]]; then newer+=("$t"); fi
+            if ! d="$(tag_digest "$t")"; then
+              echo "::error::could not read ${IMAGE}:${t}"
+              exit 1
+            fi
+            build_digest["$t"]="$d"
+            # a newer build of this same version (a later rebuild) owns the GitHub release
+            if [ "${t%%-rebuild.*}" = "$TAG" ] && build_newer "$t" "$IMAGE_TAG"; then superseded="$t"; fi
           done <<< "$all_builds"
 
-          # move_shared NAME: point NAME at this build, unless it already names this or a newer build
+          # move_shared NAME: point NAME at this build, unless it already names this or a newer build. A NAME
+          # whose digest is not one of the release builds is never moved (fails: needs a manual decision).
           move_shared() {
-            local shared="$1" current rc=0 t d
+            local shared="$1" current rc=0 t known="" got
             current="$(tag_digest "$shared")" || rc=$?
             if [ "$rc" -eq 0 ]; then
               if [ "$current" = "$DIGEST" ]; then
                 echo "${IMAGE}:${shared} already points to ${IMAGE_TAG}"
                 return 0
               fi
-              for t in "${newer[@]}"; do
-                d="$(tag_digest "$t")"
-                if [ "$d" = "$current" ]; then
+              for t in "${!build_digest[@]}"; do
+                [ "${build_digest[$t]}" = "$current" ] || continue
+                known="$t"
+                if build_newer "$t" "$IMAGE_TAG"; then
                   echo "${IMAGE}:${shared} names the newer build ${t}; not moved back to ${IMAGE_TAG}"
                   return 0
                 fi
               done
+              if [ -z "$known" ]; then
+                echo "::error::${IMAGE}:${shared} points to ${current}, which is no release build (vX.Y.Z or vX.Y.Z-rebuild.N) of this image; not moved. Decide manually: point it at a release build, then re-run this workflow"
+                return 1
+              fi
+              echo "${IMAGE}:${shared} names the older build ${known}; moving it to ${IMAGE_TAG}"
             elif [ "$rc" -ne 3 ]; then
               echo "::error::could not read ${IMAGE}:${shared}"
               return 1
             fi
             docker buildx imagetools create --tag "${IMAGE}:${shared}" "${IMAGE}@${DIGEST}"
+            got="$(tag_digest "$shared")"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::${IMAGE}:${shared} points to ${got}, expected ${DIGEST}"
+              return 1
+            fi
           }
 
           # re-read the release tags from the remote right now: a newer release pushed meanwhile wins
@@ -441,7 +484,17 @@ jobs:
             echo "${TAG} is not the highest release (${highest}); latest not moved"
           fi
 
+          # the GitHub release follows the same forward-only decision: only the newest build of this version
+          # writes its notes and digest assets
+          if [ -n "$superseded" ]; then
+            echo "::notice::${superseded} is newer than ${IMAGE_TAG}; the GitHub release of ${TAG} is left as it is"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub release
+        if: steps.shared.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

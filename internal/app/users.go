@@ -110,12 +110,13 @@ func (u *User) StoreIcon(name string, data []byte, quota int64) error {
 // storeIconLocked writes the icon unless it exists (caller holds u.lock); created reports a new file. The icon
 // must be durable before anything may reference it: if the write's directory sync failed, the sync is tried
 // once more and a second failure is reported (created stays true: the file is visible), so the caller never
-// publishes a reference to it.
+// publishes a reference to it. An icon that already exists may be one whose earlier write was not durable, so
+// the directory is synced before it is reported as stored, too.
 func (u *User) storeIconLocked(name string, data []byte, quota int64) (created bool, err error) {
 	if ok, err := u.Icons.Has(name); err != nil {
 		return false, err
 	} else if ok {
-		return false, nil
+		return false, syncIconDir(u.Icons)
 	}
 	used, err := u.Icons.Usage()
 	if err != nil {

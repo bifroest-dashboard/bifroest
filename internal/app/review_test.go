@@ -253,7 +253,7 @@ func TestInstanceTooLargeRejectedBeforeWrite(t *testing.T) {
 
 // The caps keep every valid instance below maxInstanceSize (50 maximal sources, a maximal template, all themes).
 func TestInstanceCapsFitReader(t *testing.T) {
-	worst := maxSources*maxSourceBytes + maxConfigSize*5/4 + maxInstanceThemes*4<<10 + 64<<10
+	worst := maxSources*(maxSourceBytes+maxSealedLen+64) + maxConfigSize*5/4 + maxInstanceThemes*4<<10 + 64<<10
 	if worst > maxInstanceSize {
 		t.Fatalf("worst case %d > maxInstanceSize %d", worst, maxInstanceSize)
 	}

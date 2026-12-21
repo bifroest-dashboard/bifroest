@@ -21,13 +21,26 @@ All notable changes to this project are documented here. The format is based on
     new user's `links.json` refers to them; if that fails, nothing is published.
   - `migrate-v1` updates `instance.json` before it moves the user directory into place, and rolls back only
     steps that are not yet visible. Every crash point leaves a state that loads, and a re-run completes it.
+    If the `instance.json` write is visible but the data directory cannot be synced (also on a second try),
+    it removes the status source again (best effort) and stops before moving the user directory.
+  - Uploading an icon that already exists (for example a retry after a failed upload) also requires a
+    successful sync of the icon directory before the icon is returned.
   - Deleting a user, provisioning a new user and the user list no longer report other file errors (such as
     permission errors) as "unknown user" or hide them. Icon usage and reload errors are reported or logged.
 - **Status source secrets live in `instance.json`.** Each UI-managed source keeps its secret AES-256-GCM sealed
   (bound to the source id) in its own entry (`secret_sealed`), so definition and secret change in one atomic
-  write and can no longer come from different requests after an interrupted update. The first start moves the
-  secrets of 0.1.0's `instance-secrets.json` into `instance.json` and deletes that file. The sealed form never
-  appears in API responses, exports or logs; the API still reports only `secret_set`.
+  write and can no longer come from different requests after an interrupted update. The sealed form never
+  appears in API responses, exports or logs; the API still reports only `secret_set`. The size limit of the
+  sealed form allows for JSON escaping, so every valid secret (up to 4096 bytes, even one made only of `&`)
+  can be stored.
+- **Upgrading from 0.1.0: secrets move into `instance.json`.** The first start moves the secrets of
+  `instance-secrets.json` into `instance.json` (marked `secrets_folded`) and never reads that file again. The
+  old file is removed at a **later** start, after the data directory was synced, never in the start that
+  moved the secrets; a failing removal is only logged. A secret that can still be decrypted but cannot be
+  moved (its source is larger than 128 KiB and disabled) is never discarded: the old file is kept, the
+  source is listed in `legacy_secrets_kept`, and every start logs an `error:` line until you enter the secret
+  again and delete the file. `migrate-v1` performs the same move first, so the status source `legacy` it
+  creates never inherits a stored secret.
 - `migrate-v1` no longer has `-force`. It refuses whenever the target user exists (replacing it in place needed
   two moves, and a crash between them could leave no active user); delete the user first, see
   [Upgrading from v1](docs/upgrading-from-v1.md).
@@ -51,8 +64,10 @@ All notable changes to this project are documented here. The format is based on
   error fails the run. A re-run for an existing image tag resumes only if that digest verifies with cosign for
   exactly this run's signer identity (`release.yml@refs/tags/vX.Y.Z`, or `@refs/heads/main` for a rebuild) and
   has a GitHub build attestation of this repository. The shared tags `X.Y` and `latest` only move forward
-  (builds ordered by version, then rebuild number), so re-running an original tag after a newer rebuild no
-  longer moves them back. The registry helpers are part of the workflow, so rebuilding a tag that predates
+  (builds ordered numerically by version, then rebuild number; at most 9 digits per number), so re-running an
+  original tag after a newer rebuild no longer moves them back. A shared tag whose current image is not one of
+  the release builds is never overwritten: the run fails and asks for a manual decision. The GitHub release
+  notes and digest assets are only written by the newest build of a version. The registry helpers are part of the workflow, so rebuilding a tag that predates
   them works, and the attestation no longer tries to create an artifact storage record.
 
 ## [0.1.0] - 2026-12-21

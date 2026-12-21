@@ -128,11 +128,15 @@ func TestLegacySecretsFolded(t *testing.T) {
 	if !a.inst.Get().SecretsFolded {
 		t.Fatal("secrets_folded not set")
 	}
-	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("legacy secrets file not removed")
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatal("legacy secrets file removed in the run that folded it")
 	}
 	if l := lb.String(); !strings.Contains(l, `unknown source "ghost"`) || !strings.Contains(l, "moved 1 source secret") {
 		t.Fatalf("fold not logged:\n%s", l)
+	}
+	a, _ = restartAt(t, e, e.dir) // a later start removes it
+	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("legacy secrets file not removed at the next start")
 	}
 	// once folded, a leftover legacy file (its removal failed) is never read again: a secret cleared since
 	// does not come back

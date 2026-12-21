@@ -299,8 +299,10 @@ Icon uploads (multipart or fetched) and icons in imports go through the same val
   - a new template icon generation before the `instance.json` that names it. Old generations are removed
     only after that `instance.json` is known durable; otherwise at the next start, after the data directory
     was synced;
-  - `migrate-v1`: `instance.json` (status source `legacy`), then the user directory. It never replaces an
-    existing user.
+  - `migrate-v1`: `instance.json` (status source `legacy`), then the user directory, which is only moved into
+    place once that `instance.json` is durable. It never replaces an existing user;
+  - the 0.1.0 `instance-secrets.json`: its secrets move into `instance.json` in one write; the old file is
+    removed only by a later start, after a successful `fsync` of the data directory (best effort, logged).
 - New user directories are built under a temporary name and renamed into place, so a half-provisioned user
   is never visible.
 - Source secrets are write-only through the API: responses only report `secret_set`, and neither secrets

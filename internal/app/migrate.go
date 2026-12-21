@@ -139,6 +139,11 @@ func MigrateV1(set *Settings, from string, logf func(string, ...any)) (*MigrateR
 		if inst, err = LoadInstance(set.DataDir, logf); err != nil {
 			return nil, err
 		}
+		// a 0.1.0 data dir: fold its stored secrets first (as every start does), so the source added below
+		// can never inherit a stored secret that happens to carry its id
+		if err := foldBeforeMigrate(set.DataDir, inst, logf); err != nil {
+			return nil, err
+		}
 		legacySrc = legacySource(*legacy.Kuma, set.AdminGroup)
 		check := legacySrc
 		check.normalize()
@@ -273,45 +278,61 @@ func MigrateV1(set *Settings, from string, logf func(string, ...any)) (*MigrateR
 	// user dir moves into place. Every crash point leaves a state that loads: before 1) nothing changed; after
 	// 1) there is one extra admin-only source and no user (a re-run reuses the source); after 2) the migration
 	// is complete. A failure before 2)'s rename rolls 1) back (best effort; if that fails too, the extra source
-	// stays and is reported). A step that is visible but whose directory sync failed counts as done (logged).
-	var prevLegacy *SourceConfig
-	var prevKuma *KumaRef
+	// stays and is reported). 2) only runs once 1) is durable: if 1)'s directory sync failed, the data dir is
+	// synced again, and if that fails too 1) is rolled back and the migration stops. A user dir that is visible
+	// but whose directory sync failed counts as done (logged).
+	var restore func() error
 	if inst != nil {
 		cur := inst.Get()
-		prevKuma = cur.LegacyKuma
+		prevKuma := cur.LegacyKuma
+		var prevLegacy *SourceConfig
 		for _, c := range cur.StatusSources {
 			if c.ID == legacySourceID {
 				c := c
 				prevLegacy = &c
 			}
 		}
-		if err := inst.Update(func(d *InstanceData) error {
+		restore = func() error {
+			return inst.Update(func(d *InstanceData) error {
+				d.LegacyKuma = prevKuma
+				out := d.StatusSources[:0]
+				for _, c := range d.StatusSources {
+					if c.ID != legacySourceID {
+						out = append(out, c)
+					} else if prevLegacy != nil {
+						out = append(out, *prevLegacy)
+					}
+				}
+				d.StatusSources = out
+				return nil
+			})
+		}
+		err := inst.updateRaw(func(d *InstanceData) error {
 			d.LegacyKuma = nil
 			return addLegacySource(d, legacySrc, len(set.StatusSources))
-		}); err != nil {
+		})
+		if errors.Is(err, errCommittedNotDurable) {
+			// the user dir must not be committed on top of an instance.json that may still be lost: sync again
+			logf("migrate: %v; syncing the data dir again", err)
+			if serr := syncDir(set.DataDir); serr != nil {
+				msg := "removed again"
+				if rerr := restore(); rerr != nil {
+					logf("migrate: restoring instance.json failed: %v", rerr)
+					msg = fmt.Sprintf("removing it again failed: %v", rerr)
+				}
+				return nil, fmt.Errorf("instance.json: the status source %q was saved, but syncing the data dir failed (%v), so the user was not moved into place (the source was %s); nothing else was migrated, run migrate-v1 again", legacySourceID, serr, msg)
+			}
+		} else if err != nil {
 			return nil, fmt.Errorf("instance.json: %w", err)
 		}
 		res.Kuma = true
 	}
 	err = commitRename(tmp, target)
 	if errors.Is(err, errNotCommitted) {
-		if inst == nil {
+		if restore == nil {
 			return nil, err
 		}
-		rerr := inst.Update(func(d *InstanceData) error {
-			d.LegacyKuma = prevKuma
-			out := d.StatusSources[:0]
-			for _, c := range d.StatusSources {
-				if c.ID != legacySourceID {
-					out = append(out, c)
-				} else if prevLegacy != nil {
-					out = append(out, *prevLegacy)
-				}
-			}
-			d.StatusSources = out
-			return nil
-		})
-		if rerr != nil {
+		if rerr := restore(); rerr != nil {
 			logf("migrate: restoring instance.json failed: %v", rerr)
 			return nil, fmt.Errorf("%w (instance.json keeps the status source %q: restoring it failed: %v)", err, legacySourceID, rerr)
 		}
@@ -335,4 +356,27 @@ func addLegacySource(d *InstanceData, src SourceConfig, yamlSources int) error {
 	}
 	d.StatusSources = append(d.StatusSources, src)
 	return nil
+}
+
+// foldBeforeMigrate folds a 0.1.0 instance-secrets.json into instance.json (foldLegacySecrets with the
+// instance's session key) before migrate-v1 changes the source list. Nothing to do if there is no such file
+// or it was folded already.
+func foldBeforeMigrate(dir string, inst *Instance, logf func(string, ...any)) error {
+	if inst.Get().SecretsFolded {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, legacySecretsFile)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s: %w", legacySecretsFile, err)
+	}
+	key, err := LoadOrCreateKey(filepath.Join(dir, "secrets", "session_key"))
+	if err != nil {
+		return fmt.Errorf("session key: %w", err)
+	}
+	secS, err := NewSealer(key, "instance-secrets")
+	if err != nil {
+		return err
+	}
+	return foldLegacySecrets(inst, secS, logf)
 }

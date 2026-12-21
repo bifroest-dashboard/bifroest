@@ -51,9 +51,12 @@ const (
 	// maxSourceBytes caps one source as stored in instance.json (indented as there), so 50 sources plus a
 	// template and the published themes always fit into maxInstanceSize.
 	maxSourceBytes = 128 << 10
-	// maxSealedLen bounds secret_sealed (a sealed maxSecretLen secret is about 5.5 KiB). It is not part of
-	// maxSourceBytes, so setting a secret never pushes a valid source over the cap.
-	maxSealedLen = 8 << 10
+	// maxSealedLen bounds secret_sealed: the sealed form of the largest valid secret. The sealer encrypts the
+	// JSON encoding of the secret, which can be 6 times as long as the secret itself (every '<', '>' or '&'
+	// becomes \u00XX), plus 2 quotes, a 12-byte nonce and a 16-byte GCM tag, all base64 encoded (unpadded,
+	// 4 characters per 3 bytes): 32808 characters for 4096 bytes. It is not part of maxSourceBytes, so setting
+	// a secret never pushes a valid source over the cap.
+	maxSealedLen = ((6*maxSecretLen+2+12+16)*4 + 2) / 3
 )
 
 var (

@@ -55,6 +55,9 @@ type InstanceData struct {
 	// SecretsFolded: the 0.1.0 instance-secrets.json was moved into the sources' secret_sealed (see
 	// foldLegacySecrets); a leftover copy of that file is never read again.
 	SecretsFolded bool `json:"secrets_folded,omitempty"`
+	// LegacySecretsKept lists sources whose readable 0.1.0 secret could not be moved; the old file is then
+	// kept (never read again) so the admin can recover them, instead of being removed at a later start.
+	LegacySecretsKept []string `json:"legacy_secrets_kept,omitempty"`
 }
 
 type Instance struct {
@@ -131,6 +134,14 @@ func validateInstance(d *InstanceData, oversized map[string]bool) error {
 	}
 	if err := validSourceList(d.StatusSources, oversized); err != nil {
 		return err
+	}
+	if len(d.LegacySecretsKept) > maxSources {
+		return errors.New("too many legacy_secrets_kept")
+	}
+	for _, id := range d.LegacySecretsKept {
+		if !idRe.MatchString(id) {
+			return errors.New("invalid legacy_secrets_kept")
+		}
 	}
 	return validInstanceThemes(d.Themes, d.DefaultTheme)
 }
@@ -270,6 +281,13 @@ func (i *Instance) Update(fn func(*InstanceData) error) error {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return acceptCommitted(i.updateLocked(fn), i.logf)
+}
+
+// updateRaw is Update without acceptCommitted: the caller sees errCommittedNotDurable and decides.
+func (i *Instance) updateRaw(fn func(*InstanceData) error) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.updateLocked(fn)
 }
 
 // committed reports whether err (from updateLocked) left the new instance.json visible.

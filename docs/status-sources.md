@@ -231,7 +231,12 @@ trailing spaces.
 `secret_sealed`. It is encrypted with AES-256-GCM using a key derived from the session key and bound to the
 source id. Definition and secret are written together in one atomic step, so they always match, and deleting
 a source deletes its secret. Release 0.1.0 kept the secrets in a separate `instance-secrets.json`; the first
-start of 0.1.1 moves them into `instance.json` and deletes that file. If the session key changes, stored secrets can no longer be decrypted. Bifröst logs this, and an admin
+start of 0.1.1 moves them into `instance.json` and marks them moved (`secrets_folded`). From then on the old
+file is never read again. It is removed at a **later** start (the next restart), after the data directory was
+synced, so a crash right after the move can never lose a secret. If a secret that can still be decrypted
+cannot be moved (for example because its source is larger than 128 KiB and therefore disabled), the old file is
+kept, the source is listed in `legacy_secrets_kept`, and every start logs an `error:` line naming it: enter the
+secret again in the admin panel, then delete `instance-secrets.json` yourself. If the session key changes, stored secrets can no longer be decrypted. Bifröst logs this, and an admin
 must enter the secrets again.
 
 **YAML:** a secret never goes into `bifroest.yaml` itself, and there is no `secret` key. Use one of:

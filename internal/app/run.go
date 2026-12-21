@@ -47,11 +47,6 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	if moved, err := inst.MigrateLegacy(set.AdminGroup); err != nil {
-		return nil, fmt.Errorf("migrate legacy_kuma: %w", err)
-	} else if moved {
-		logger.Printf("status: migrated legacy_kuma into status source %q (visible to admins only until changed)", legacySourceID)
-	}
 	a := &App{set: *set, csp: buildCSP(set.IssuerOrigin()), idp: idpBinding(set.Issuer, set.ClientID), sess: sessS, flow: flowS, now: time.Now, logger: logger,
 		authRL: newLimiter(30, time.Minute), editRL: newLimiter(240, time.Minute), adminRL: newLimiter(120, time.Minute),
 		bulk: make(chan struct{}, 2), inst: inst, fetch: NewSafeClient(), web: web.FS, libRL: newLimiter(600, time.Minute)}
@@ -63,8 +58,15 @@ func New(set *Settings, logger *log.Logger) (*App, error) {
 	a.users.template = inst.CopyTemplate
 	a.prov = NewProvider(set.Issuer, set.ClientID, set.ClientSecret, nil)
 	a.secS = secS
+	// the 0.1.0 secrets are folded before any source is added (legacy_kuma below, migrate-v1), so a new
+	// source can never inherit a stored secret that happens to carry its id
 	if err := foldLegacySecrets(inst, secS, a.logf); err != nil {
 		return nil, err
+	}
+	if moved, err := inst.MigrateLegacy(set.AdminGroup); err != nil {
+		return nil, fmt.Errorf("migrate legacy_kuma: %w", err)
+	} else if moved {
+		a.logf("status: migrated legacy_kuma into status source %q (visible to admins only until changed)", legacySourceID)
 	}
 	inst.PruneTemplateDirs()
 	a.sources = NewSources(a.logf)

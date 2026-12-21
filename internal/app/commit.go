@@ -110,7 +110,15 @@ func commitRename(from, to string) error {
 	return syncDirAfterCommit(filepath.Dir(to), to)
 }
 
+// testHookSyncDir: tests simulate a failing directory sync (any caller of syncDir; filter by dir).
+var testHookSyncDir func(dir string) error
+
 func syncDir(dir string) error {
+	if testHookSyncDir != nil {
+		if err := testHookSyncDir(dir); err != nil {
+			return err
+		}
+	}
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
