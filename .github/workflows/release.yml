@@ -4,12 +4,16 @@
 # Triggered by a vX.Y.Z tag on main, or manually (from main) to rebuild an existing tag.
 #
 # Tags: vX.Y.Z is immutable. The image is pushed by digest only, signed, attested and verified, and only then
-# tagged; so a vX.Y.Z tag always names a verified image. A re-run finding vX.Y.Z already present resumes
-# (shared tags, GitHub release) only if that digest verifies as signed by this workflow, otherwise it fails.
-# The existence check asks the registry API directly: only HTTP 404 means "absent", any other error fails.
+# tagged; so a vX.Y.Z tag always names a verified image. A re-run finding its image tag already present resumes
+# (shared tags, GitHub release) only if that digest carries a cosign signature with exactly this run's signer
+# identity AND a GitHub build attestation of this repository; otherwise it fails.
+# The existence check asks the registry API directly: only HTTP 404 MANIFEST_UNKNOWN means "absent", any other
+# error fails. The registry helpers are part of this workflow (written to $RUNNER_TEMP), never taken from the
+# checked-out tag, so rebuilding an old tag works; the build context is that tag's checkout only.
 # A manual rebuild publishes the new image as vX.Y.Z-rebuild.<run number> and never touches vX.Y.Z. X.Y and
-# latest are moved last, and only if the release is still the highest one at that moment (re-checked against
-# the remote tags).
+# latest are moved last, only if the release is still the highest one at that moment (re-checked against the
+# remote tags), and only forward: builds are ordered by (X.Y.Z, rebuild number; plain vX.Y.Z = 0) and a shared
+# tag that already names an equal or newer build is left alone.
 name: Release
 
 on:
@@ -31,8 +35,6 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/bifroest-dashboard/bifroest
-  # Keyless signing identity of this workflow (tag push or manual rebuild from main).
-  SIGNER_IDENTITY_REGEXP: '^https://github\.com/bifroest-dashboard/bifroest/\.github/workflows/release\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+|heads/main)$'
   SIGNER_ISSUER: https://token.actions.githubusercontent.com
 
 jobs:
@@ -48,7 +50,7 @@ jobs:
       contents: write      # create the GitHub release
       packages: write      # push to ghcr.io
       id-token: write      # keyless cosign signature + attestation
-      attestations: write  # actions/attest-build-provenance
+      attestations: write  # actions/attest-build-provenance (+ read for gh attestation verify)
     steps:
       - name: Resolve tag
         id: tag
@@ -63,14 +65,120 @@ jobs:
             echo "::error::not a release tag (expected vX.Y.Z)"
             exit 1
           fi
+          # keyless signer identity of this run: the tag push itself, or a manual rebuild from main
           image_tag="$tag"
-          if [ "$EVENT" = "workflow_dispatch" ]; then image_tag="${tag}-rebuild.${GITHUB_RUN_NUMBER}"; fi
+          signer_ref="refs/tags/${tag}"
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            image_tag="${tag}-rebuild.${GITHUB_RUN_NUMBER}"
+            signer_ref="refs/heads/main"
+          fi
           {
             echo "tag=$tag"
             echo "image_tag=$image_tag"
+            echo "signer_identity=https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${signer_ref}"
             echo "version=${tag#v}"
             echo "minor=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
           } >> "$GITHUB_OUTPUT"
+
+      # Registry helpers live in this workflow (not in the repo): an older tag's checkout may not have them.
+      - name: Write registry helpers
+        run: |
+          cat > "$RUNNER_TEMP/registry.sh" <<'EOF'
+          # Sourced by later steps. Needs env IMAGE, GHCR_USER, GHCR_TOKEN (pull access to ghcr.io).
+          REGISTRY_REPO="${IMAGE#ghcr.io/}"
+          REGISTRY_ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+          REGISTRY_BODY="$RUNNER_TEMP/registry.body"
+          REGISTRY_HEADERS="$RUNNER_TEMP/registry.headers"
+
+          registry_token() {
+            curl -fsS --retry 3 -u "${GHCR_USER:?}:${GHCR_TOKEN:?}" \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${REGISTRY_REPO}:pull" | jq -er '.token'
+          }
+
+          # tag_digest TAG: prints the digest TAG points to (status 0). Status 3 only when the registry answers
+          # HTTP 404 with MANIFEST_UNKNOWN (the tag definitely does not exist); any other outcome is status 1.
+          tag_digest() {
+            local tag="$1" token code digest
+            if ! token="$(registry_token)"; then
+              echo "::error::could not get a registry token for ${REGISTRY_REPO}" >&2
+              return 1
+            fi
+            if ! code="$(curl -sS --retry 3 -o "$REGISTRY_BODY" -D "$REGISTRY_HEADERS" -w '%{http_code}' \
+                -H "Authorization: Bearer ${token}" -H "Accept: ${REGISTRY_ACCEPT}" \
+                "https://ghcr.io/v2/${REGISTRY_REPO}/manifests/${tag}")"; then
+              echo "::error::registry request for ${REGISTRY_REPO}:${tag} failed" >&2
+              return 1
+            fi
+            case "$code" in
+              200)
+                digest="$(tr -d '\r' < "$REGISTRY_HEADERS" |
+                  awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }')"
+                if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  echo "::error::registry answered 200 for ${REGISTRY_REPO}:${tag} without a digest" >&2
+                  return 1
+                fi
+                echo "$digest"
+                ;;
+              404)
+                if jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$REGISTRY_BODY" > /dev/null 2>&1; then
+                  return 3
+                fi
+                echo "::error::registry answered 404 for ${REGISTRY_REPO}:${tag} without MANIFEST_UNKNOWN" >&2
+                return 1
+                ;;
+              *)
+                echo "::error::registry answered HTTP ${code} for ${REGISTRY_REPO}:${tag}" >&2
+                return 1
+                ;;
+            esac
+          }
+
+          # release_tags: prints every vX.Y.Z and vX.Y.Z-rebuild.N tag of the image (all pages of the tag list).
+          release_tags() {
+            local token url next page=0 tags all=""
+            if ! token="$(registry_token)"; then
+              echo "::error::could not get a registry token for ${REGISTRY_REPO}" >&2
+              return 1
+            fi
+            url="https://ghcr.io/v2/${REGISTRY_REPO}/tags/list?n=1000"
+            while [ -n "$url" ]; do
+              page=$((page + 1))
+              if [ "$page" -gt 100 ]; then
+                echo "::error::tag list of ${REGISTRY_REPO} has too many pages" >&2
+                return 1
+              fi
+              if ! curl -fsS --retry 3 -o "$REGISTRY_BODY" -D "$REGISTRY_HEADERS" \
+                  -H "Authorization: Bearer ${token}" "$url"; then
+                echo "::error::could not list the tags of ${REGISTRY_REPO}" >&2
+                return 1
+              fi
+              if ! tags="$(jq -r '.tags | if type == "array" then .[] else error("no tag list") end' "$REGISTRY_BODY")"; then
+                echo "::error::unexpected tag list answer for ${REGISTRY_REPO}" >&2
+                return 1
+              fi
+              all="${all}${tags}"$'\n'
+              next="$(tr -d '\r' < "$REGISTRY_HEADERS" | sed -n 's/^[Ll][Ii][Nn][Kk]: *<\([^>]*\)>; *rel="next".*$/\1/p')"
+              case "$next" in
+                "") url="" ;;
+                /v2/*) url="https://ghcr.io${next}" ;;
+                https://ghcr.io/v2/*) url="$next" ;;
+                *)
+                  echo "::error::unexpected tag list link for ${REGISTRY_REPO}: ${next}" >&2
+                  return 1
+                  ;;
+              esac
+            done
+            printf '%s' "$all" |
+              { grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rebuild\.[1-9][0-9]*)?$' || true; }
+          }
+
+          # build_key TAG: sortable key of a release build (X.Y.Z, rebuild number; plain vX.Y.Z = rebuild 0)
+          build_key() {
+            [[ "$1" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-rebuild\.([0-9]+))?$ ]] || return 1
+            printf '%010d.%010d.%010d.%010d\n' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" \
+              "$((10#${BASH_REMATCH[3]}))" "$((10#${BASH_REMATCH[5]:-0}))"
+          }
+          EOF
 
       - name: Check out the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,22 +234,32 @@ jobs:
         id: existing
         env:
           IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
+          SIGNER_IDENTITY: ${{ steps.tag.outputs.signer_identity }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
+          # shellcheck source=/dev/null
+          source "$RUNNER_TEMP/registry.sh"
           rc=0
-          digest="$(.github/scripts/ghcr-tag-digest.sh "${IMAGE#ghcr.io/}" "$IMAGE_TAG")" || rc=$?
+          digest="$(tag_digest "$IMAGE_TAG")" || rc=$?
           case "$rc" in
             3)
               echo "${IMAGE}:${IMAGE_TAG} does not exist yet"
               echo "exists=false" >> "$GITHUB_OUTPUT"
               ;;
             0)
-              # resume only an image this workflow signed; anything else under the tag is never adopted
+              # resume only an image this very release signed (exact identity) and attested; never adopt others
               if ! cosign verify "${IMAGE}@${digest}" \
-                --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+                --certificate-identity "$SIGNER_IDENTITY" \
                 --certificate-oidc-issuer "$SIGNER_ISSUER" > /dev/null; then
-                echo "::error::${IMAGE}:${IMAGE_TAG} exists (${digest}) but is not signed by this workflow; release tags are never overwritten"
+                echo "::error::${IMAGE}:${IMAGE_TAG} exists (${digest}) but is not signed by ${SIGNER_IDENTITY}; release tags are never overwritten"
+                exit 1
+              fi
+              if ! gh attestation verify "oci://${IMAGE}@${digest}" --repo "$REPOSITORY" \
+                --cert-identity "$SIGNER_IDENTITY" --cert-oidc-issuer "$SIGNER_ISSUER" > /dev/null; then
+                echo "::error::${IMAGE}:${IMAGE_TAG} exists (${digest}) but has no valid build attestation from ${SIGNER_IDENTITY}"
                 exit 1
               fi
               echo "::notice::${IMAGE}:${IMAGE_TAG} already exists as a verified release (${digest}); resuming"
@@ -207,15 +325,22 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+          # no artifact storage record (would need the extra artifact-metadata permission)
+          create-storage-record: false
 
-      - name: Verify signature
+      - name: Verify signature and attestation
         if: steps.existing.outputs.exists != 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          SIGNER_IDENTITY: ${{ steps.tag.outputs.signer_identity }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           cosign verify "${IMAGE}@${DIGEST}" \
-            --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+            --certificate-identity "$SIGNER_IDENTITY" \
             --certificate-oidc-issuer "$SIGNER_ISSUER" > /dev/null
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$REPOSITORY" \
+            --cert-identity "$SIGNER_IDENTITY" --cert-oidc-issuer "$SIGNER_ISSUER" > /dev/null
 
       - name: Create the release tag
         if: steps.existing.outputs.exists != 'true'
@@ -225,9 +350,10 @@ jobs:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          repo="${IMAGE#ghcr.io/}"
+          # shellcheck source=/dev/null
+          source "$RUNNER_TEMP/registry.sh"
           rc=0
-          current="$(.github/scripts/ghcr-tag-digest.sh "$repo" "$IMAGE_TAG")" || rc=$?
+          current="$(tag_digest "$IMAGE_TAG")" || rc=$?
           if [ "$rc" -eq 0 ]; then
             echo "::error::${IMAGE}:${IMAGE_TAG} appeared meanwhile (${current}); not overwritten"
             exit 1
@@ -236,7 +362,7 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --tag "${IMAGE}:${IMAGE_TAG}" "${IMAGE}@${DIGEST}"
-          got="$(.github/scripts/ghcr-tag-digest.sh "$repo" "$IMAGE_TAG")"
+          got="$(tag_digest "$IMAGE_TAG")"
           if [ "$got" != "$DIGEST" ]; then
             echo "::error::${IMAGE}:${IMAGE_TAG} points to ${got}, expected ${DIGEST}"
             exit 1
@@ -256,22 +382,61 @@ jobs:
       - name: Move shared tags (X.Y, latest) if still the highest release
         env:
           TAG: ${{ steps.tag.outputs.tag }}
+          IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
           MINOR: ${{ steps.tag.outputs.minor }}
           DIGEST: ${{ steps.release.outputs.digest }}
           REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # shellcheck source=/dev/null
+          source "$RUNNER_TEMP/registry.sh"
+
+          # builds in the registry that are newer than this one (e.g. a later rebuild of the same version)
+          own_key="$(build_key "$IMAGE_TAG")"
+          all_builds="$(release_tags)"
+          newer=()
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            key="$(build_key "$t")"
+            if [[ "$key" > "$own_key" ]]; then newer+=("$t"); fi
+          done <<< "$all_builds"
+
+          # move_shared NAME: point NAME at this build, unless it already names this or a newer build
+          move_shared() {
+            local shared="$1" current rc=0 t d
+            current="$(tag_digest "$shared")" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              if [ "$current" = "$DIGEST" ]; then
+                echo "${IMAGE}:${shared} already points to ${IMAGE_TAG}"
+                return 0
+              fi
+              for t in "${newer[@]}"; do
+                d="$(tag_digest "$t")"
+                if [ "$d" = "$current" ]; then
+                  echo "${IMAGE}:${shared} names the newer build ${t}; not moved back to ${IMAGE_TAG}"
+                  return 0
+                fi
+              done
+            elif [ "$rc" -ne 3 ]; then
+              echo "::error::could not read ${IMAGE}:${shared}"
+              return 1
+            fi
+            docker buildx imagetools create --tag "${IMAGE}:${shared}" "${IMAGE}@${DIGEST}"
+          }
+
           # re-read the release tags from the remote right now: a newer release pushed meanwhile wins
           releases="$(git ls-remote --tags --refs "$REPO_URL" 'v*' | awk '{ sub("refs/tags/", "", $2); print $2 }' |
             { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V)"
           highest="$(printf '%s\n' "$releases" | tail -n1)"
           highest_minor="$(printf '%s\n' "$releases" | { grep -E "^v${MINOR%%.*}\.${MINOR#*.}\." || true; } | tail -n1)"
           if [ "$highest_minor" = "$TAG" ]; then
-            docker buildx imagetools create --tag "${IMAGE}:${MINOR}" "${IMAGE}@${DIGEST}"
+            move_shared "$MINOR"
           else
             echo "${TAG} is not the highest ${MINOR}.x release (${highest_minor}); ${MINOR} not moved"
           fi
           if [ "$highest" = "$TAG" ]; then
-            docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
+            move_shared latest
           else
             echo "${TAG} is not the highest release (${highest}); latest not moved"
           fi
@@ -283,6 +448,7 @@ jobs:
           TAG: ${{ steps.tag.outputs.tag }}
           IMAGE_TAG: ${{ steps.tag.outputs.image_tag }}
           DIGEST: ${{ steps.release.outputs.digest }}
+          SIGNER_IDENTITY: ${{ steps.tag.outputs.signer_identity }}
         run: |
           out="$RUNNER_TEMP/assets"
           mkdir -p "$out"
@@ -315,7 +481,7 @@ jobs:
             echo
             echo '```sh'
             echo "cosign verify ${IMAGE}@${DIGEST} \\"
-            echo "  --certificate-identity-regexp '${SIGNER_IDENTITY_REGEXP}' \\"
+            echo "  --certificate-identity '${SIGNER_IDENTITY}' \\"
             echo "  --certificate-oidc-issuer ${SIGNER_ISSUER}"
             echo "gh attestation verify oci://${IMAGE}@${DIGEST} --repo ${GH_REPO}"
             echo '```'
