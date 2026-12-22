@@ -103,7 +103,7 @@ html{scrollbar-color:#2a2d3a transparent;scrollbar-width:thin}
   .search{margin-bottom:24px}
 }
 /* Serverstatus — same glass as the services panel */
-.kuma{border-radius:30px;padding:22px 22px 14px;background:linear-gradient(180deg,var(--panel),var(--panel-2));
+.kuma{border-radius:30px;padding:22px 22px 18px;background:linear-gradient(180deg,var(--panel),var(--panel-2));
   border:1px solid rgba(255,255,255,.08);contain:layout paint;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 40px 80px -40px rgba(0,0,0,.9);--up:#4ade80;--down:#f87171;--pend:#fbbf24;--mnt:#60a5fa;--unk:#71717a}
 .k-head{display:flex;align-items:flex-start;gap:12px;padding:0 6px 14px;border-bottom:1px solid rgba(255,255,255,.06)}
@@ -160,8 +160,8 @@ html{scrollbar-color:#2a2d3a transparent;scrollbar-width:thin}
 .st.unk{background:#71717a;box-shadow:0 0 0 3px rgba(16,18,26,.9)}
 .pill .d.down{background:#f87171;box-shadow:0 0 10px #f87171}
 .pill .d.unk{background:#71717a;box-shadow:none}
-.k-foot{display:flex;justify-content:space-between;gap:10px;margin-top:10px;padding:11px 6px 0;border-top:1px solid rgba(255,255,255,.06);font-size:11.5px;color:var(--faint);white-space:nowrap}
-.k-foot .lg{display:flex;gap:10px}
+.k-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 10px;margin-top:10px;padding:11px 6px 0;border-top:1px solid rgba(255,255,255,.06);font-size:11.5px;color:var(--faint);white-space:nowrap}
+.k-foot .lg{display:flex;gap:10px;margin-left:auto}
 .k-foot .lg i{display:inline-block;width:6px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 
 /* Edit mode – light touch */
@@ -358,9 +358,10 @@ dialog::backdrop{background:rgba(3,4,8,.6);backdrop-filter:blur(4px)}
 .st.none{display:none}
 .no-status .kuma,.no-status .st-pill,.no-status .st{display:none}
 .no-clock .hero{display:none}
-/* without the clock: few services sit vertically centred below the header; many simply start at the top */
-.no-clock .wrap{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
-.no-clock .content{margin:auto 0;width:100%}
+/* Clock, search and services form one block: centred vertically below the header while it fits the window, in every
+   combination of the clock/search switches; a long dashboard simply starts at the top and scrolls. */
+.wrap{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+.content{margin:auto 0;width:100%}
 .no-clock .search{margin-top:18px}
 /* Search bar: compact = small bar right-aligned above the services panel; off = hidden until the user types */
 .search-compact .search,.search-off.search-open .search{max-width:320px;margin:0 12px 18px auto}
@@ -369,7 +370,8 @@ dialog::backdrop{background:rgba(3,4,8,.6);backdrop-filter:blur(4px)}
 .search-compact .search kbd,.search-off.search-open .search kbd{right:10px;padding:3px 6px}
 .search-off .search{display:none}
 .search-off.search-open .search{display:block}
-.search-off:not(.search-open) .main{margin-top:20px}
+.search-off:not(.search-open) .main{margin-top:52px}
+.search-off.no-clock:not(.search-open) .main{margin-top:24px}
 .search-compact.no-clock .search,.search-off.no-clock .search{margin-top:14px}
 @media (min-width:1360px){
   body:not(.no-status).search-compact .search,body:not(.no-status).search-off.search-open .search{margin-right:426px}

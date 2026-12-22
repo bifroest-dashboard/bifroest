@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-22
+
+### Fixed
+
+- With the search bar hidden and the clock shown, the services no longer stick to the clock: clock, search and
+  services are now centred as one block below the header in every switch combination (long dashboards still
+  start at the top).
+- The status legend wraps instead of running into the rounded corner of the status column.
+
 ## [0.1.4] - 2026-12-22
 
 ### Added
@@ -184,6 +193,7 @@ First public release: a multi-user rewrite of the original single-user start pag
   vulnerability scan fails when the released image cannot be pulled (it only skips before the first
   release).
 
+[0.1.5]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.5
 [0.1.4]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.4
 [0.1.3]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.3
 [0.1.2]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.2
