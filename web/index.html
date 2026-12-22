@@ -51,6 +51,7 @@
     <div class="sub"><b data-greet></b> · <span data-date></span></div>
   </section>
 
+  <div class="content">
   <div class="search">
     <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="q" type="text" placeholder="{{t:search.placeholder}}" autocomplete="off" spellcheck="false" aria-label="{{t:search.label}}">
@@ -63,6 +64,7 @@
       <div class="empty" id="empty">{{t:search.empty}}</div>
     </main>
     <aside class="kuma" id="kuma" aria-label="{{t:status.label}}" aria-live="polite"></aside>
+  </div>
   </div>
 </div>
 
@@ -125,6 +127,7 @@
     <label class="switch"><input type="checkbox" role="switch" id="uiCircuit"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:ui.circuit}}</span></label>
     <label class="switch"><input type="checkbox" role="switch" id="uiStatus"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:ui.status}}</span></label>
     <label class="switch"><input type="checkbox" role="switch" id="uiClock"><span class="track" aria-hidden="true"></span><span class="lbl">{{t:ui.clock}}</span></label>
+    <label class="ui-lang">{{t:ui.search}}<select id="uiSearch"><option value="full">{{t:ui.search_full}}</option><option value="compact">{{t:ui.search_compact}}</option><option value="off">{{t:ui.search_off}}</option></select></label>
     <label class="ui-lang">{{t:ui.language}}<select id="uiLang"><option value="auto">{{t:ui.lang_auto}}</option><option value="en" lang="en">English</option><option value="de" lang="de">Deutsch</option></select></label>
     <div class="err" id="uiErr" role="alert"></div>
     <div class="acts"><button class="btn" type="button" id="uiClose">{{t:common.close}}</button></div>

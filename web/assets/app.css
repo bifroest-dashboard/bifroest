@@ -358,7 +358,23 @@ dialog::backdrop{background:rgba(3,4,8,.6);backdrop-filter:blur(4px)}
 .st.none{display:none}
 .no-status .kuma,.no-status .st-pill,.no-status .st{display:none}
 .no-clock .hero{display:none}
+/* without the clock: few services sit vertically centred below the header; many simply start at the top */
+.no-clock .wrap{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}
+.no-clock .content{margin:auto 0;width:100%}
 .no-clock .search{margin-top:18px}
+/* Search bar: compact = small bar right-aligned above the services panel; off = hidden until the user types */
+.search-compact .search,.search-off.search-open .search{max-width:320px;margin:0 12px 18px auto}
+.search-compact .search input,.search-off.search-open .search input{height:40px;border-radius:13px;font-size:14px;padding:0 44px 0 40px}
+.search-compact .search .ic,.search-off.search-open .search .ic{left:14px;width:16px;height:16px}
+.search-compact .search kbd,.search-off.search-open .search kbd{right:10px;padding:3px 6px}
+.search-off .search{display:none}
+.search-off.search-open .search{display:block}
+.search-off:not(.search-open) .main{margin-top:20px}
+.search-compact.no-clock .search,.search-off.no-clock .search{margin-top:14px}
+@media (min-width:1360px){
+  body:not(.no-status).search-compact .search,body:not(.no-status).search-off.search-open .search{margin-right:426px}
+}
+@media (max-width:720px){.search-compact .search,.search-off.search-open .search{max-width:none}}
 @media (min-width:1360px){.no-status .main{grid-template-columns:minmax(0,1fr)}}
 /* admin: status sources */
 #srcDlg{width:min(780px,96vw)}

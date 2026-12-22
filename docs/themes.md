@@ -40,6 +40,7 @@ The **Appearance** dialog also has these settings. They belong to `ui.json` but 
 | Circuit traces in the background | Shows or hides the circuit-trace layer. The theme sets its colours and opacity. |
 | Show server status | Shows or hides the status column. |
 | Show clock and date | Shows or hides the clock, greeting and date above the search (off = more room for links). |
+| Search bar | Large (default), Compact (small bar right above the services) or Hidden (appears as soon as you type or press `/`). |
 | Language | Automatic (browser), English or Deutsch. |
 
 ## Instance default

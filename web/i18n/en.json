@@ -352,5 +352,9 @@
   "ui.lang_auto": "Automatic (browser)",
   "ui.language": "Language",
   "ui.status": "Show server status",
-  "ui.clock": "Show clock and date"
+  "ui.clock": "Show clock and date",
+  "ui.search": "Search bar",
+  "ui.search_full": "Large",
+  "ui.search_compact": "Compact (above the services)",
+  "ui.search_off": "Hidden (just start typing)"
 }

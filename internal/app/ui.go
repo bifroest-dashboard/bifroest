@@ -30,6 +30,8 @@ type UIPrefs struct {
 	ShowStatus *bool `json:"show_status,omitempty"`
 	// ShowClock: the clock, greeting and date above the search (default on; nil = on). Off saves vertical space.
 	ShowClock *bool `json:"show_clock,omitempty"`
+	// Search: "" = full search bar, "compact" = small bar right above the services, "off" = hidden until typing.
+	Search string `json:"search,omitempty"`
 	// Lang: en | de; empty = automatic (Accept-Language, then ui.default_language).
 	Lang string `json:"lang,omitempty"`
 }
@@ -43,7 +45,8 @@ func (u *UIStore) defaultUI() UIPrefs { return UIPrefs{Circuit: true} }
 
 // valid only checks the shape of the theme id; whether the theme exists is resolved at use (see effectiveTheme).
 func (p UIPrefs) valid() bool {
-	return (p.Theme == "" || themeIDRe.MatchString(p.Theme)) && (p.Lang == "" || validLang(p.Lang))
+	return (p.Theme == "" || themeIDRe.MatchString(p.Theme)) && (p.Lang == "" || validLang(p.Lang)) &&
+		(p.Search == "" || p.Search == "compact" || p.Search == "off")
 }
 
 // BodyClass is the class attribute value for <body>. Theme colours come from /theme.css, not from classes.
@@ -57,6 +60,9 @@ func (p UIPrefs) BodyClass() string {
 	}
 	if !p.ClockOn() {
 		c = append(c, "no-clock")
+	}
+	if p.Search != "" {
+		c = append(c, "search-"+p.Search) // only the two validated values reach this
 	}
 	return strings.Join(c, " ")
 }
@@ -120,7 +126,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 // theme_choice is the stored choice ("" = follow the instance default).
 func (a *App) uiPayload(r *http.Request, p UIPrefs) map[string]any {
 	return map[string]any{"theme": a.effectiveTheme(user(r)).ID, "theme_choice": p.Theme, "circuit": p.Circuit,
-		"show_status": p.StatusOn(), "show_clock": p.ClockOn(), "lang": def(p.Lang, "auto"), "lang_effective": a.langFor(r)}
+		"show_status": p.StatusOn(), "show_clock": p.ClockOn(), "search": def(p.Search, "full"), "lang": def(p.Lang, "auto"), "lang_effective": a.langFor(r)}
 }
 
 func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +138,8 @@ func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
 		// stored, so a later change of the instance default reaches every user who never picked a theme.
 		Theme *string `json:"theme"`
 		Lang  *string `json:"lang"` // absent = keep, "auto" = automatic
+		// Search: absent = keep, "full" = default bar
+		Search *string `json:"search"`
 	}
 	if err := dec.Decode(&in); err != nil {
 		jsonErr(w, 400, "invalid settings")
@@ -153,6 +161,14 @@ func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
 	default:
 		jsonErr(w, 400, "invalid settings")
 		return
+	}
+	switch {
+	case in.Search == nil:
+		p.Search = cur.Search
+	case *in.Search == "full":
+		p.Search = ""
+	default:
+		p.Search = *in.Search
 	}
 	if !p.valid() {
 		jsonErr(w, 400, "invalid settings")
@@ -179,6 +195,6 @@ func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 500, "could not save")
 		return
 	}
-	a.logf("ui: saved theme=%s circuit=%t status=%t clock=%t lang=%s by %s", p.Theme, p.Circuit, p.StatusOn(), p.ClockOn(), def(p.Lang, "auto"), sess(r).User)
+	a.logf("ui: saved theme=%s circuit=%t status=%t clock=%t search=%s lang=%s by %s", p.Theme, p.Circuit, p.StatusOn(), p.ClockOn(), def(p.Search, "full"), def(p.Lang, "auto"), sess(r).User)
 	writeJSON(w, 200, a.uiPayload(r, p))
 }

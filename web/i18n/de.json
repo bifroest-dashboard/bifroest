@@ -352,5 +352,9 @@
   "ui.lang_auto": "Automatisch (Browser)",
   "ui.language": "Sprache",
   "ui.status": "Serverstatus anzeigen",
-  "ui.clock": "Uhrzeit und Datum anzeigen"
+  "ui.clock": "Uhrzeit und Datum anzeigen",
+  "ui.search": "Suchleiste",
+  "ui.search_full": "Groß",
+  "ui.search_compact": "Kompakt (über den Diensten)",
+  "ui.search_off": "Ausgeblendet (einfach lostippen)"
 }

@@ -124,9 +124,11 @@ function setupSearch() {
     if (S.edit || document.querySelector('dialog[open]')) return;
     if (document.activeElement === input || e.metaKey || e.ctrlKey || e.altKey) return;
     if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
-    if (e.key === '/') { e.preventDefault(); input.focus(); return; }
-    if (e.key.length === 1 && /\S/.test(e.key)) input.focus();
+    const open = () => { document.body.classList.add('search-open'); input.focus(); }; // "off": shown while in use
+    if (e.key === '/') { e.preventDefault(); open(); return; }
+    if (e.key.length === 1 && /\S/.test(e.key)) open();
   });
+  input.addEventListener('blur', () => { if (!input.value) document.body.classList.remove('search-open'); });
   S.search = apply;
 }
 
@@ -375,9 +377,15 @@ function applyUI(p) {
   const wasOn = statusOn();
   b.classList.toggle('no-status', p.show_status === false);
   b.classList.toggle('no-clock', p.show_clock === false);
+  const sm = p.search || 'full';
+  b.classList.toggle('search-compact', sm === 'compact');
+  b.classList.toggle('search-off', sm === 'off');
+  if (sm !== 'off') b.classList.remove('search-open');
+  $('q').placeholder = sm !== 'full' || matchMedia('(max-width:720px)').matches ? t('app.search_short') : t('search.placeholder');
   $('uiCircuit').checked = !!p.circuit;
   $('uiStatus').checked = p.show_status !== false;
   $('uiClock').checked = p.show_clock !== false;
+  $('uiSearch').value = sm;
   $('uiLang').value = p.lang || 'auto';
   if (statusOn() && !wasOn) pollStatus(); else if (!statusOn()) clearTimeout(pollT);
   if (window.BifThemes) window.BifThemes.mark(p.theme);
@@ -389,10 +397,10 @@ async function saveUI() {
     do {
       UI.again = false;
       // the theme is sent only after an explicit choice: otherwise the instance default would get pinned
-      const want = {circuit: UI.cur.circuit, show_status: UI.cur.show_status !== false, show_clock: UI.cur.show_clock !== false, lang: UI.cur.lang || 'auto'};
+      const want = {circuit: UI.cur.circuit, show_status: UI.cur.show_status !== false, show_clock: UI.cur.show_clock !== false, search: UI.cur.search || 'full', lang: UI.cur.lang || 'auto'};
       if (UI.themePicked) want.theme = UI.cur.theme;
       const r = await api('/api/ui', {method: 'PUT', headers: {'X-CSRF-Token': S.me.csrf, 'Content-Type': 'application/json'}, body: JSON.stringify(want)});
-      UI.saved = {theme: r.body.theme, circuit: r.body.circuit, show_status: r.body.show_status, show_clock: r.body.show_clock, lang: r.body.lang};
+      UI.saved = {theme: r.body.theme, circuit: r.body.circuit, show_status: r.body.show_status, show_clock: r.body.show_clock, search: r.body.search, lang: r.body.lang};
       if (r.body.lang_effective !== I.lang) UI.reload = true;
       $('uiErr').textContent = '';
     } while (UI.again);
@@ -406,10 +414,11 @@ async function saveUI() {
 function setUI(ch) { if ('theme' in ch) UI.themePicked = true; UI.cur = Object.assign({}, UI.cur, ch); applyUI(UI.cur); saveUI(); }
 function setupUI(ui) {
   if (!ui) return;
-  UI.saved = {theme: ui.theme, circuit: ui.circuit, show_status: ui.show_status, show_clock: ui.show_clock, lang: ui.lang || 'auto'}; UI.cur = Object.assign({}, UI.saved);
+  UI.saved = {theme: ui.theme, circuit: ui.circuit, show_status: ui.show_status, show_clock: ui.show_clock, search: ui.search, lang: ui.lang || 'auto'}; UI.cur = Object.assign({}, UI.saved);
   $('uiCircuit').addEventListener('change', e => setUI({circuit: e.target.checked}));
   $('uiStatus').addEventListener('change', e => setUI({show_status: e.target.checked}));
   $('uiClock').addEventListener('change', e => setUI({show_clock: e.target.checked}));
+  $('uiSearch').addEventListener('change', e => setUI({search: e.target.value}));
   $('uiLang').addEventListener('change', e => setUI({lang: e.target.value}));
   $('uiBtn').addEventListener('click', async () => {
     $('uiErr').textContent = ''; $('uiDlg').showModal();

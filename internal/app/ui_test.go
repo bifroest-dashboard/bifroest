@@ -247,3 +247,46 @@ func TestUIClockSwitch(t *testing.T) {
 		t.Fatalf("default on must be stored as absent: %s", b)
 	}
 }
+
+// Search bar mode: full (default, stored as absent), compact or off; unknown values are refused; a save without
+// the field keeps the choice; the mode is rendered server-side as a body class.
+func TestUISearchMode(t *testing.T) {
+	e := newEnv(t)
+	sc, tok := sessionFor(t, e)
+	mode := func() string {
+		var me struct {
+			UI struct {
+				Search string `json:"search"`
+			}
+		}
+		json.Unmarshal(e.do("GET", "/api/me", nil, nil, sc).Body.Bytes(), &me)
+		return me.UI.Search
+	}
+	put := func(body string) int { return e.do("PUT", "/api/ui", strings.NewReader(body), mutHdr(tok), sc).Code }
+	if mode() != "full" {
+		t.Fatalf("default must be full, got %q", mode())
+	}
+	if c := put(`{"circuit":true,"search":"compact"}`); c != 200 || mode() != "compact" ||
+		!strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="bg-circuit search-compact">`) {
+		t.Fatalf("compact not applied (%d)", c)
+	}
+	if c := put(`{"circuit":true,"search":"off"}`); c != 200 || mode() != "off" {
+		t.Fatal("off not applied")
+	}
+	for _, bad := range []string{`"x"`, `"compact\" onload=\"x"`, `"Compact"`, `1`} {
+		if c := put(`{"circuit":true,"search":` + bad + `}`); c != 400 || mode() != "off" {
+			t.Fatalf("invalid search %s -> %d, mode %q", bad, c, mode())
+		}
+	}
+	if c := put(`{"circuit":false}`); c != 200 || mode() != "off" ||
+		!strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="search-off">`) {
+		t.Fatal("a save without search must keep the mode")
+	}
+	if c := put(`{"circuit":false,"search":"full"}`); c != 200 || mode() != "full" {
+		t.Fatal("back to full")
+	}
+	b, _ := os.ReadFile(filepath.Join(e.dir, "users", e.uid("sub-alice"), "ui.json"))
+	if strings.Contains(string(b), "search") {
+		t.Fatalf("default must be stored as absent: %s", b)
+	}
+}
