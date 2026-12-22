@@ -357,6 +357,8 @@ dialog::backdrop{background:rgba(3,4,8,.6);backdrop-filter:blur(4px)}
 .k-src.is-off .mon .mt b{color:var(--faint)}
 .st.none{display:none}
 .no-status .kuma,.no-status .st-pill,.no-status .st{display:none}
+.no-clock .hero{display:none}
+.no-clock .search{margin-top:18px}
 @media (min-width:1360px){.no-status .main{grid-template-columns:minmax(0,1fr)}}
 /* admin: status sources */
 #srcDlg{width:min(780px,96vw)}

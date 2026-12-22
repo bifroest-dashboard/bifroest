@@ -351,5 +351,6 @@
   "ui.circuit": "Circuit traces in the background",
   "ui.lang_auto": "Automatic (browser)",
   "ui.language": "Language",
-  "ui.status": "Show server status"
+  "ui.status": "Show server status",
+  "ui.clock": "Show clock and date"
 }

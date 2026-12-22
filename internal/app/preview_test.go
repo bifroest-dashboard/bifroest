@@ -60,7 +60,7 @@ func TestPreviewServer(t *testing.T) {
 	}
 	now := time.Now()
 	s := &Session{UID: uid, Gen: u.Profile().SessionGen, Sub: sub, User: "alice", Name: "Alice", Admin: true, Login: now.Unix(),
-		Exp: now.Add(2 * time.Hour).Unix(), Renewed: now.Unix(), CSRF: randToken(32)}
+		Exp: now.Add(2 * time.Hour).Unix(), Renewed: now.Unix(), CSRF: randToken(32), Inc: u.Profile().Incarnation, IdP: a.idp}
 	v, _ := a.sess.Seal(s, sessionCookie)
 	fmt.Printf("PREVIEW_COOKIE %s=%s\n", sessionCookie, v)
 	if os.Getenv("BIFROEST_PREVIEW_DATA") == "" {
@@ -68,7 +68,7 @@ func TestPreviewServer(t *testing.T) {
 	}
 	bu, _ := a.users.Get(UserID(set.Issuer, "preview-bob"))
 	bs := &Session{UID: bu.UID, Gen: bu.Profile().SessionGen, Sub: "preview-bob", User: "bob", Name: "Bob", Login: now.Unix(),
-		Exp: now.Add(2 * time.Hour).Unix(), Renewed: now.Unix(), CSRF: randToken(32), Groups: []string{"bifroest_user", "team"}}
+		Exp: now.Add(2 * time.Hour).Unix(), Renewed: now.Unix(), CSRF: randToken(32), Groups: []string{"bifroest_user", "team"}, Inc: bu.Profile().Incarnation, IdP: a.idp}
 	bv, _ := a.sess.Seal(bs, sessionCookie)
 	fmt.Printf("PREVIEW_COOKIE_BOB %s=%s\n", sessionCookie, bv)
 	l, err := net.Listen("tcp", "127.0.0.1:18443")

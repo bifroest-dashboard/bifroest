@@ -351,5 +351,6 @@
   "ui.circuit": "Leiterbahnen im Hintergrund",
   "ui.lang_auto": "Automatisch (Browser)",
   "ui.language": "Sprache",
-  "ui.status": "Serverstatus anzeigen"
+  "ui.status": "Serverstatus anzeigen",
+  "ui.clock": "Uhrzeit und Datum anzeigen"
 }

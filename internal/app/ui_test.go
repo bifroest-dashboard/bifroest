@@ -206,3 +206,44 @@ func TestUIThemeFollowsInstanceDefault(t *testing.T) {
 		t.Fatalf("/api/me ui: %+v", me.UI)
 	}
 }
+
+// The clock/greeting/date header can be switched off per user (more room for many links); default on,
+// stored as absent, kept by clients that do not send the field, rendered server-side as a body class.
+func TestUIClockSwitch(t *testing.T) {
+	e := newEnv(t)
+	sc, tok := sessionFor(t, e)
+	clock := func() bool {
+		var me struct {
+			UI struct {
+				ShowClock *bool `json:"show_clock"`
+			}
+		}
+		json.Unmarshal(e.do("GET", "/api/me", nil, nil, sc).Body.Bytes(), &me)
+		if me.UI.ShowClock == nil {
+			t.Fatal("show_clock missing in /api/me")
+		}
+		return *me.UI.ShowClock
+	}
+	if !clock() || strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), "no-clock") {
+		t.Fatal("clock must default to on")
+	}
+	if c := e.do("PUT", "/api/ui", strings.NewReader(`{"circuit":true,"show_clock":false}`), mutHdr(tok), sc).Code; c != 200 {
+		t.Fatalf("save -> %d", c)
+	}
+	if clock() || !strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="bg-circuit no-clock">`) {
+		t.Fatal("clock off not applied")
+	}
+	if c := e.do("PUT", "/api/ui", strings.NewReader(`{"circuit":true,"show_status":false}`), mutHdr(tok), sc).Code; c != 200 || clock() {
+		t.Fatal("a save without show_clock must keep the clock off")
+	}
+	if !strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="bg-circuit no-status no-clock">`) {
+		t.Fatal("both switches off not rendered")
+	}
+	if c := e.do("PUT", "/api/ui", strings.NewReader(`{"circuit":true,"show_clock":true}`), mutHdr(tok), sc).Code; c != 200 || !clock() {
+		t.Fatal("clock on again")
+	}
+	b, _ := os.ReadFile(filepath.Join(e.dir, "users", e.uid("sub-alice"), "ui.json"))
+	if strings.Contains(string(b), "show_clock") {
+		t.Fatalf("default on must be stored as absent: %s", b)
+	}
+}

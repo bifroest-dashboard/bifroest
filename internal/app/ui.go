@@ -28,11 +28,15 @@ type UIPrefs struct {
 	// ShowStatus: status column, status pill and tile dots (default on; nil = on). When off the frontend
 	// does not poll /api/status at all.
 	ShowStatus *bool `json:"show_status,omitempty"`
+	// ShowClock: the clock, greeting and date above the search (default on; nil = on). Off saves vertical space.
+	ShowClock *bool `json:"show_clock,omitempty"`
 	// Lang: en | de; empty = automatic (Accept-Language, then ui.default_language).
 	Lang string `json:"lang,omitempty"`
 }
 
 func (p UIPrefs) StatusOn() bool { return p.ShowStatus == nil || *p.ShowStatus }
+
+func (p UIPrefs) ClockOn() bool { return p.ShowClock == nil || *p.ShowClock }
 
 // defaultUI: no theme chosen ("" = the instance default theme, resolved per request).
 func (u *UIStore) defaultUI() UIPrefs { return UIPrefs{Circuit: true} }
@@ -50,6 +54,9 @@ func (p UIPrefs) BodyClass() string {
 	}
 	if !p.StatusOn() {
 		c = append(c, "no-status")
+	}
+	if !p.ClockOn() {
+		c = append(c, "no-clock")
 	}
 	return strings.Join(c, " ")
 }
@@ -113,7 +120,7 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 // theme_choice is the stored choice ("" = follow the instance default).
 func (a *App) uiPayload(r *http.Request, p UIPrefs) map[string]any {
 	return map[string]any{"theme": a.effectiveTheme(user(r)).ID, "theme_choice": p.Theme, "circuit": p.Circuit,
-		"show_status": p.StatusOn(), "lang": def(p.Lang, "auto"), "lang_effective": a.langFor(r)}
+		"show_status": p.StatusOn(), "show_clock": p.ClockOn(), "lang": def(p.Lang, "auto"), "lang_effective": a.langFor(r)}
 }
 
 func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
@@ -161,11 +168,17 @@ func (a *App) handlePutUI(w http.ResponseWriter, r *http.Request) {
 	if p.ShowStatus != nil && *p.ShowStatus {
 		p.ShowStatus = nil // default on is stored as absent
 	}
+	if p.ShowClock == nil { // absent = keep the current choice (older clients do not know the switch)
+		p.ShowClock = cur.ShowClock
+	}
+	if p.ShowClock != nil && *p.ShowClock {
+		p.ShowClock = nil
+	}
 	if err := user(r).UI.Set(p); err != nil {
 		a.logf("ui: write failed: %v", err)
 		jsonErr(w, 500, "could not save")
 		return
 	}
-	a.logf("ui: saved theme=%s circuit=%t status=%t lang=%s by %s", p.Theme, p.Circuit, p.StatusOn(), def(p.Lang, "auto"), sess(r).User)
+	a.logf("ui: saved theme=%s circuit=%t status=%t clock=%t lang=%s by %s", p.Theme, p.Circuit, p.StatusOn(), p.ClockOn(), def(p.Lang, "auto"), sess(r).User)
 	writeJSON(w, 200, a.uiPayload(r, p))
 }
