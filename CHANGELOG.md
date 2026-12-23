@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-23
+
+### Added
+
+- **Search in the header** (Appearance → "Search bar" → "In the header"): a slim field in the free part of the
+  header row that grows while in use, so the services start right below the header. On narrow windows it is a
+  slim row of its own.
+
 ## [0.1.5] - 2026-12-22
 
 ### Fixed
@@ -193,6 +201,7 @@ First public release: a multi-user rewrite of the original single-user start pag
   vulnerability scan fails when the released image cannot be pulled (it only skips before the first
   release).
 
+[0.1.6]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.6
 [0.1.5]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.5
 [0.1.4]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.4
 [0.1.3]: https://github.com/bifroest-dashboard/bifroest/releases/tag/v0.1.3

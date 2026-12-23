@@ -30,7 +30,8 @@ type UIPrefs struct {
 	ShowStatus *bool `json:"show_status,omitempty"`
 	// ShowClock: the clock, greeting and date above the search (default on; nil = on). Off saves vertical space.
 	ShowClock *bool `json:"show_clock,omitempty"`
-	// Search: "" = full search bar, "compact" = small bar right above the services, "off" = hidden until typing.
+	// Search: "" = full search bar, "compact" = small bar right above the services,
+	// "header" = slim field in the header row that grows while in use, "off" = hidden until typing.
 	Search string `json:"search,omitempty"`
 	// Lang: en | de; empty = automatic (Accept-Language, then ui.default_language).
 	Lang string `json:"lang,omitempty"`
@@ -46,7 +47,7 @@ func (u *UIStore) defaultUI() UIPrefs { return UIPrefs{Circuit: true} }
 // valid only checks the shape of the theme id; whether the theme exists is resolved at use (see effectiveTheme).
 func (p UIPrefs) valid() bool {
 	return (p.Theme == "" || themeIDRe.MatchString(p.Theme)) && (p.Lang == "" || validLang(p.Lang)) &&
-		(p.Search == "" || p.Search == "compact" || p.Search == "off")
+		(p.Search == "" || p.Search == "compact" || p.Search == "header" || p.Search == "off")
 }
 
 // BodyClass is the class attribute value for <body>. Theme colours come from /theme.css, not from classes.
@@ -62,7 +63,7 @@ func (p UIPrefs) BodyClass() string {
 		c = append(c, "no-clock")
 	}
 	if p.Search != "" {
-		c = append(c, "search-"+p.Search) // only the two validated values reach this
+		c = append(c, "search-"+p.Search) // only the validated values reach this
 	}
 	return strings.Join(c, " ")
 }

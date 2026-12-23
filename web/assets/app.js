@@ -128,6 +128,7 @@ function setupSearch() {
     if (e.key === '/') { e.preventDefault(); open(); return; }
     if (e.key.length === 1 && /\S/.test(e.key)) open();
   });
+  input.addEventListener('focus', () => document.body.classList.add('search-open'));
   input.addEventListener('blur', () => { if (!input.value) document.body.classList.remove('search-open'); });
   S.search = apply;
 }
@@ -380,7 +381,11 @@ function applyUI(p) {
   const sm = p.search || 'full';
   b.classList.toggle('search-compact', sm === 'compact');
   b.classList.toggle('search-off', sm === 'off');
-  if (sm !== 'off') b.classList.remove('search-open');
+  b.classList.toggle('search-header', sm === 'header');
+  if (sm === 'full' || sm === 'compact') b.classList.remove('search-open');
+  const box = document.querySelector('.search'), top = document.querySelector('.top'); // one search box, two places
+  if (sm === 'header' && box.parentNode !== top) top.insertBefore(box, top.querySelector('.top-r'));
+  if (sm !== 'header' && box.parentNode === top) { const m = document.querySelector('.main'); m.parentNode.insertBefore(box, m); }
   $('q').placeholder = sm !== 'full' || matchMedia('(max-width:720px)').matches ? t('app.search_short') : t('search.placeholder');
   $('uiCircuit').checked = !!p.circuit;
   $('uiStatus').checked = p.show_status !== false;

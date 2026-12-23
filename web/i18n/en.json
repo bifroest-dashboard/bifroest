@@ -356,5 +356,6 @@
   "ui.search": "Search bar",
   "ui.search_full": "Large",
   "ui.search_compact": "Compact (above the services)",
+  "ui.search_header": "In the header (grows when used)",
   "ui.search_off": "Hidden (just start typing)"
 }

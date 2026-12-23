@@ -377,6 +377,29 @@ dialog::backdrop{background:rgba(3,4,8,.6);backdrop-filter:blur(4px)}
   body:not(.no-status).search-compact .search,body:not(.no-status).search-off.search-open .search{margin-right:426px}
 }
 @media (max-width:720px){.search-compact .search,.search-off.search-open .search{max-width:none}}
+/* header = slim field in the free part of the header row; it grows while in use without moving anything else.
+   Until app.js has moved the box into the header it stays hidden, so the page never jumps. */
+.search-header .content .search{display:none}
+.search-header .top-r{flex:none}
+.search-header .top .search{flex:0 1 240px;min-width:0;max-width:none;margin:0 auto;transition:flex-basis .2s}
+.search-header .top .search input{display:block;height:34px;border-radius:17px;font-size:13px;padding:0 38px 0 36px;box-shadow:none}
+.search-header .top .search .ic{left:13px;width:15px;height:15px}
+.search-header .top .search kbd{right:9px;padding:2px 6px}
+.search-header.search-open .top .search{flex-basis:520px;margin:-6px auto;z-index:5}
+.search-header.search-open .top .search input{height:46px;font-size:16px;padding:0 46px 0 44px;box-shadow:0 0 0 4px rgb(var(--accent-rgb)/.16),0 10px 40px -20px rgba(0,0,0,.8)}
+.search-header.search-open .top .search .ic{left:16px;width:17px;height:17px}
+.search-header.search-open .top .search kbd{right:14px}
+.search-header.edit .top .search{display:none}
+.search-header .main{margin-top:52px}
+.search-header.no-clock .main{margin-top:24px}
+@media (max-width:960px){ /* no free space next to the buttons: slim row of its own */
+  .search-header .top{flex-wrap:wrap}
+  .search-header .top .search,.search-header.search-open .top .search{order:3;flex:1 0 100%;margin:0}
+  .search-header.search-open .top .search{margin:-6px 0}
+  .search-header .top .search input{font-size:16px}
+}
+@media (max-width:480px){.search-header .brand span{display:none}} /* logo only: buttons stay in one row */
+@media (prefers-reduced-motion:reduce){.search-header .top .search,.search-header .top .search input{transition:none}}
 @media (min-width:1360px){.no-status .main{grid-template-columns:minmax(0,1fr)}}
 /* admin: status sources */
 #srcDlg{width:min(780px,96vw)}

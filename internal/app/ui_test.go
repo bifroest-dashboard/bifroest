@@ -270,6 +270,10 @@ func TestUISearchMode(t *testing.T) {
 		!strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="bg-circuit search-compact">`) {
 		t.Fatalf("compact not applied (%d)", c)
 	}
+	if c := put(`{"circuit":true,"search":"header"}`); c != 200 || mode() != "header" ||
+		!strings.Contains(e.do("GET", "/", nil, nil, sc).Body.String(), `<body class="bg-circuit search-header">`) {
+		t.Fatalf("header not applied (%d)", c)
+	}
 	if c := put(`{"circuit":true,"search":"off"}`); c != 200 || mode() != "off" {
 		t.Fatal("off not applied")
 	}

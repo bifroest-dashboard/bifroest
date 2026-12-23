@@ -356,5 +356,6 @@
   "ui.search": "Suchleiste",
   "ui.search_full": "Groß",
   "ui.search_compact": "Kompakt (über den Diensten)",
+  "ui.search_header": "In der Kopfzeile (wächst beim Anklicken)",
   "ui.search_off": "Ausgeblendet (einfach lostippen)"
 }
